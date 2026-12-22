@@ -248,12 +248,13 @@ internal sealed partial class SharePointClient(CoreWebView2 browser)
         CommunityKind.Comments => new[] { "DhnGameId", "DhnDescription" },
         CommunityKind.Requests => new[] { "DhnGameId", "DhnTarget", "DhnFolder", "DhnDescription" },
         CommunityKind.Names => new[] { "DhnTarget" },
+        CommunityKind.Suggestions => Array.Empty<string>(), // its description field may carry another internal name
         _ => new[] { "DhnDescription" }
     };
 
     public async Task<IReadOnlyList<CommunityEntry>> ReadEntriesAsync(string url, CommunityKind kind, int top = 200, int afterId = 0)
     {
-        string select = "Id,Title,Created,Author/Id,Author/Title," + string.Join(",", EntryFields(kind));
+        string select = string.Join(",", new[] { "Id", "Title", "Created", "Author/Id", "Author/Title" }.Concat(EntryFields(kind)));
         string query = $"&$select={select}&$expand=Author&$orderby=Id desc&$top={Compat.Clamp(top, 1, 500)}" + (afterId > 0 ? $"&$filter=Id gt {afterId}" : "");
         var data = await RequestAsync(ListEndpoint(url, "/items", query));
         return data.GetProperty("results").EnumerateArray().Select(item =>

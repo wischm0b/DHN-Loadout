@@ -17,6 +17,7 @@ public partial class MainWindow
 {
     private IReadOnlyList<CommunityEntry> suggestionComments = Array.Empty<CommunityEntry>();
     private IReadOnlyList<CommunityEntry> uploadRequests = Array.Empty<CommunityEntry>();
+    private Dictionary<int, CommunityEntry> suggestionAuthors = new();
     private CancellationTokenSource? requestUpload;
     private static string CommentKey(int suggestionId) => "s:" + suggestionId;
 
@@ -26,6 +27,9 @@ public partial class MainWindow
         await LoadCrewNamesAsync(client);
         try { suggestionComments = await client.ReadEntriesAsync(CommunityUrl(CommunityKind.Comments), CommunityKind.Comments, 500); }
         catch { suggestionComments = Array.Empty<CommunityEntry>(); }
+        // Who suggested what: SharePoint stamps the author, so nobody can suggest in someone else's name.
+        try { suggestionAuthors = (await client.ReadEntriesAsync(CommunityUrl(CommunityKind.Suggestions), CommunityKind.Suggestions, 500)).ToDictionary(entry => entry.Id); }
+        catch { suggestionAuthors = new(); }
         try { uploadRequests = await client.ReadEntriesAsync(CommunityUrl(CommunityKind.Requests), CommunityKind.Requests, 200); }
         catch { uploadRequests = Array.Empty<CommunityEntry>(); }
         UpdateRequestBadge();
@@ -86,6 +90,11 @@ public partial class MainWindow
         }
         head.Children.Add(Label(entry.Title, 21, null, true));
         card.Children.Add(head);
+        if (suggestionAuthors.TryGetValue(entry.Id, out var origin) && origin.AuthorId != 0)
+        {
+            var by = Label(L.T($"Vorgeschlagen von {Who(origin)}  ·  {origin.CreatedUtc.ToLocalTime():dd.MM.yyyy}", $"Suggested by {Who(origin)}  ·  {origin.CreatedUtc.ToLocalTime():dd.MM.yyyy}"), 12, Accent, true);
+            by.Margin = new Thickness(0, 3, 0, 0); card.Children.Add(by);
+        }
         string text = SharePointClient.Value(entry, list, "Beschreibung");
         if (text.Length != 0) { var detail = Label(text, 13, Muted); detail.Margin = new Thickness(0, 7, 0, 0); card.Children.Add(detail); }
         if (request != null)
