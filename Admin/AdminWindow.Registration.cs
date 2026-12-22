@@ -49,7 +49,10 @@ public partial class AdminWindow
         timer.Start(); Closing += (_, _) => timer.Stop();
     }
 
-    private IReadOnlyList<RegistrationRequest> ReadRegistrationRequests()
+    private readonly Dictionary<string, string> requestFiles = new();
+
+    // Without "all", one request per email address (the one already being processed, otherwise the first).
+    private IReadOnlyList<RegistrationRequest> ReadRegistrationRequests(bool all = false)
     {
         if (!Directory.Exists(registrationOptions.Folder) || registrationOptions.Code.Length == 0) return Array.Empty<RegistrationRequest>();
         var requests = new List<RegistrationRequest>();
@@ -60,13 +63,15 @@ public partial class AdminWindow
                 try
                 {
                     var request = RegistrationRequest.Read(file);
-                    if (request.Code.Equals(registrationOptions.Code, StringComparison.Ordinal)) requests.Add(request);
+                    requestFiles[request.Id] = file;
+                    if (all || request.Code.Equals(registrationOptions.Code, StringComparison.Ordinal)) requests.Add(request);
                 }
                 catch { /* Invalid or incompletely synchronized files remain unprocessed. */ }
             }
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
+        if (all) return requests.OrderBy(request => File.GetCreationTimeUtc(requestFiles[request.Id])).ToArray();
         return requests.GroupBy(request => request.Email, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.FirstOrDefault(request => requestStates.ContainsKey(request.Id)) ?? group.First()).ToArray();
     }
@@ -91,7 +96,7 @@ public partial class AdminWindow
         if (client == null || identity == null) throw new UnauthorizedAccessException(L.T("Admin-Anmeldung erforderlich.", "Admin sign-in required."));
         requestStates.TryGetValue(request.Id, out var state);
         if (state != null && !state.Email.Equals(request.Email, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException(L.T("Die Anfrage-ID gehört zu einer anderen E-Mail-Adresse.", "The request ID belongs to a different email address."));
-        if (state?.Status is "approved" or "rejected") return;
+        if (state?.Status is "approved" or "rejected" or "duplicate") return;
         WorkspaceGuest guest;
         try { guest = await client.FindGuestAsync(config.VotesUrl, request.Email); }
         catch (GuestNotFoundException)
@@ -109,8 +114,14 @@ public partial class AdminWindow
         var existing = participants.SingleOrDefault(entry => entry.Voters.Any(voter => voter.Id == guest.Id));
         if (existing != null)
         {
+            // One Microsoft account is one participant. A second request with the same address does not create
+            // a new participant; it only confirms the existing one.
             await client.AssignGuestAsync(config, roster, existing.Item, guest);
-            SetRequestState(request, "approved"); return;
+            bool sameName = existing.Item.Title.Equals(request.Name, StringComparison.CurrentCultureIgnoreCase);
+            SetRequestState(request, sameName ? "approved" : "duplicate", detail: sameName ? null : L.T(
+                $"Diese E-Mail-Adresse gehört schon zu „{existing.Item.Title}“. Pro Microsoft-Konto gibt es nur einen Teilnehmer; für eine weitere Person wird eine eigene E-Mail-Adresse gebraucht.",
+                $"This email address already belongs to “{existing.Item.Title}”. There is one participant per Microsoft account; another person needs their own email address."));
+            return;
         }
         SharePointItem row;
         if (state?.RowId is int rowId) row = roster.Items.SingleOrDefault(item => item.Id == rowId) ?? throw new InvalidOperationException(L.T("Der zuvor angelegte Teilnehmer fehlt. Bitte manuell zuweisen.", "The participant created earlier is missing. Please assign manually."));
@@ -154,13 +165,29 @@ public partial class AdminWindow
             catch (Exception ex) { Status.Text = ex.Message; }
         });
         var requests = Card(L.T("Registrierungsanfragen", "Registration requests"));
-        foreach (var request in ReadRegistrationRequests())
+        var all = ReadRegistrationRequests(all: true);
+        if (all.Count == 0) requests.Children.Add(Label(L.T("Keine Anfragen im Registrierungsordner.", "No requests in the registration folder."), 14, Muted));
+        foreach (var request in all)
         {
             requestStates.TryGetValue(request.Id, out var state);
-            requests.Children.Add(Label(request.Name + " · " + request.Email + " · " + (state?.Status switch { "approved" => L.T("Freigegeben", "Approved"), "rejected" => L.T("Abgelehnt", "Rejected"), "invited" => L.T("Microsoft-Einladung gesendet – warte auf Annahme", "Microsoft invitation sent – waiting for acceptance"), "manual" => L.T("Vorherige Einladung fehlgeschlagen – erneut freigeben", "Previous invitation failed – approve again"), "share-error" or "sending" => L.T("Microsoft-Freigabe konnte nicht bestätigt werden", "Microsoft approval could not be confirmed"), _ => L.T("Offen", "Open") }), 14, Muted));
+            requests.Children.Add(Label(request.Name + " · " + request.Email + " · " + (state?.Status switch { "approved" => L.T("Freigegeben", "Approved"), "duplicate" => L.T("E-Mail schon vergeben", "Email already used"), "rejected" => L.T("Abgelehnt", "Rejected"), "invited" => L.T("Microsoft-Einladung gesendet – warte auf Annahme", "Microsoft invitation sent – waiting for acceptance"), "manual" => L.T("Vorherige Einladung fehlgeschlagen – erneut freigeben", "Previous invitation failed – approve again"), "share-error" or "sending" => L.T("Microsoft-Freigabe konnte nicht bestätigt werden", "Microsoft approval could not be confirmed"), _ => L.T("Offen", "Open") }), 14, Muted));
             if (!string.IsNullOrWhiteSpace(state?.Detail)) requests.Children.Add(Label(state!.Detail!, 13, Muted));
-            if (state?.Status is "approved" or "rejected") continue;
             var buttons = new WrapPanel(); requests.Children.Add(buttons);
+            if (!request.Code.Equals(registrationOptions.Code, StringComparison.Ordinal)) requests.Children.Insert(requests.Children.Count - 1, Label(L.T("Anderer Einladungscode – wird nicht freigegeben.", "Different invite code – not approved."), 13, Muted));
+            Button(buttons, L.T("LÖSCHEN", "DELETE"), async (_, _) =>
+            {
+                if (!Confirm(L.T($"Anfrage von {request.Name} ({request.Email}) löschen? Die Datei wandert in den Papierkorb, ein bereits erteilter Zugang bleibt bestehen.",
+                    $"Delete the request from {request.Name} ({request.Email})? The file goes to the recycle bin; access already granted stays."))) return;
+                try
+                {
+                    if (requestFiles.TryGetValue(request.Id, out var file) && File.Exists(file))
+                        Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(file, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+                    if (requestStates.Remove(request.Id)) WriteLocalJson(RegistrationStatePath, requestStates);
+                    await RenderPageAsync("users");
+                }
+                catch (Exception ex) { Status.Text = ex.Message; }
+            }, true);
+            if (state?.Status is "approved" or "rejected" or "duplicate" || !request.Code.Equals(registrationOptions.Code, StringComparison.Ordinal)) continue;
             Button(buttons, L.T("FREIGEBEN / ERNEUT PRÜFEN", "APPROVE / CHECK AGAIN"), async (_, _) => await RunAsync(async () =>
             {
                 try { await ApproveRegistrationAsync(request, retryInvitation: true); }

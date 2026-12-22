@@ -631,6 +631,7 @@ public partial class AdminWindow : Window
     {
         SetPage(L.T("Benutzer", "Users"), L.T("Individuelle E-Mail-Zugänge verwalten.", "Manage personal email access."));
         var overview = Card(L.T("Teilnehmerplätze", "Participant slots"));
+        overview.Children.Add(Label(L.T($"{identity?.Name} (du, Besitzer) · voller Zugriff, ohne eigenen Teilnehmerplatz", $"{identity?.Name} (you, owner) · full access, no participant slot of its own"), 14, Accent));
         foreach (var row in participants)
         {
             var line = Label(row.Item.Title + "  ·  " + (row.Voters.Count == 0 ? L.T("Kein Gast zugewiesen", "No guest assigned") : string.Join(", ", row.Voters.Select(voter => voter.Email))), 14, row.Voters.Count == 0 ? Muted : Accent);

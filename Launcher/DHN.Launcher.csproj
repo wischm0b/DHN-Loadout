@@ -10,7 +10,7 @@
     <PlatformTarget>x64</PlatformTarget>
     <ApplicationIcon>DHN-C-Transparent.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>0.13.0</Version>
+    <Version>0.13.1</Version>
     <SatelliteResourceLanguages>de</SatelliteResourceLanguages>
     <DebugType>none</DebugType>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
@@ -28,6 +28,7 @@
     <PackageReference Include="System.Text.Json" Version="10.0.16" />
     <EmbeddedResource Include="../Microsoft365/dhn-workspace.configured.json" LogicalName="DHN.Launcher.workspace.json" Condition="Exists('../Microsoft365/dhn-workspace.configured.json')" />
     <Reference Include="System.Windows.Forms" />
+    <Reference Include="Microsoft.VisualBasic" />
     <Compile Include="../Admin/AdminWindow.xaml.cs" Link="AdminWindow.xaml.cs" />
     <Compile Include="../Admin/AdminWindow.Registration.cs" Link="AdminWindow.Registration.cs" />
     <Compile Include="../Admin/SharePointAdminClient.cs" Link="SharePointAdminClient.cs" />
