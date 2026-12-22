@@ -1,0 +1,81 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <!-- .NET Framework 4.8 is part of every Windows 10/11 installation: no runtime has to be installed. -->
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <PlatformTarget>x64</PlatformTarget>
+    <ApplicationIcon>DHN-C-Transparent.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>0.13.0</Version>
+    <SatelliteResourceLanguages>de</SatelliteResourceLanguages>
+    <DebugType>none</DebugType>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+    <Resource Include="DHN-Logo-C-Transparent.png" />
+    <Resource Include="DHN-Admin-Logo-C-Transparent.png" />
+    <Resource Include="DHN-C-Window.ico" />
+    <Resource Include="DHN-Admin-C-Transparent.ico" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" GeneratePathProperty="true" />
+    <PackageReference Include="System.Text.Json" Version="10.0.16" />
+    <EmbeddedResource Include="../Microsoft365/dhn-workspace.configured.json" LogicalName="DHN.Launcher.workspace.json" Condition="Exists('../Microsoft365/dhn-workspace.configured.json')" />
+    <Reference Include="System.Windows.Forms" />
+    <Compile Include="../Admin/AdminWindow.xaml.cs" Link="AdminWindow.xaml.cs" />
+    <Compile Include="../Admin/AdminWindow.Registration.cs" Link="AdminWindow.Registration.cs" />
+    <Compile Include="../Admin/SharePointAdminClient.cs" Link="SharePointAdminClient.cs" />
+    <Page Include="../Admin/AdminWindow.xaml" Link="AdminWindow.xaml" />
+  </ItemGroup>
+
+  <!-- Single-file delivery: every referenced library is compressed into the EXE and loaded from there
+       (see EmbeddedAssemblies.cs). Only DHN Loadout.exe has to be distributed. -->
+  <UsingTask TaskName="GZipFiles" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Files ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <OutputDirectory ParameterType="System.String" Required="true" />
+      <Outputs ParameterType="Microsoft.Build.Framework.ITaskItem[]" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.IO.Compression" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        Directory.CreateDirectory(OutputDirectory);
+        var result = new System.Collections.Generic.List<Microsoft.Build.Framework.ITaskItem>();
+        foreach (var file in Files)
+        {
+            string name = Path.GetFileName(file.ItemSpec);
+            string target = Path.Combine(OutputDirectory, name + ".gz");
+            using (var input = File.OpenRead(file.ItemSpec))
+            using (var output = File.Create(target))
+            using (var gzip = new GZipStream(output, CompressionLevel.Optimal))
+                input.CopyTo(gzip);
+            var item = new Microsoft.Build.Utilities.TaskItem(target);
+            item.SetMetadata("LogicalName", "dhn.embedded." + name.ToLowerInvariant() + ".gz");
+            result.Add(item);
+        }
+        Outputs = result.ToArray();
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <Target Name="EmbedReferencedLibraries" AfterTargets="ResolveAssemblyReferences" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <DhnLibrary Include="@(ReferenceCopyLocalPaths)" Condition="'%(Extension)' == '.dll' And '%(Filename)' != 'Microsoft.Web.WebView2.WinForms'" />
+      <DhnLibrary Include="$(PkgMicrosoft_Web_WebView2)/runtimes/win-x64/native/WebView2Loader.dll" />
+    </ItemGroup>
+    <GZipFiles Files="@(DhnLibrary)" OutputDirectory="$(IntermediateOutputPath)embedded">
+      <Output TaskParameter="Outputs" ItemName="DhnCompressedLibrary" />
+    </GZipFiles>
+    <ItemGroup>
+      <EmbeddedResource Include="@(DhnCompressedLibrary)" />
+      <!-- The libraries are inside the EXE; do not copy them next to it. -->
+      <ReferenceCopyLocalPaths Remove="@(ReferenceCopyLocalPaths)" />
+    </ItemGroup>
+  </Target>
+</Project>

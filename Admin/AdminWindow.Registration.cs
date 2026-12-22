@@ -1,0 +1,172 @@
+using System.IO;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using DHN.Launcher;
+using Microsoft.Win32;
+
+namespace DHN.Admin;
+
+public partial class AdminWindow
+{
+    private const string DefaultRegistrationFolder = "";
+    private sealed record RegistrationOptions(string Folder = "", string Code = "", bool Open = false, bool Automatic = false, string Workspace = "");
+    private sealed record RequestState(string Email, string Status, int? RowId = null, string? Detail = null);
+    private RegistrationOptions registrationOptions = new(DefaultRegistrationFolder);
+    private Dictionary<string, RequestState> requestStates = new();
+    private string RegistrationSettingsPath => Path.Combine(root, "registration-admin.json");
+    private string RegistrationStatePath => Path.Combine(root, "registration-requests.json");
+
+    private void InitializeRegistration()
+    {
+        try
+        {
+            if (File.Exists(RegistrationSettingsPath)) registrationOptions = JsonSerializer.Deserialize<RegistrationOptions>(File.ReadAllText(RegistrationSettingsPath), WorkspaceConfiguration.Json) ?? new();
+            if (File.Exists(RegistrationStatePath)) requestStates = JsonSerializer.Deserialize<Dictionary<string, RequestState>>(File.ReadAllText(RegistrationStatePath), WorkspaceConfiguration.Json) ?? new();
+        }
+        catch { registrationOptions = new(DefaultRegistrationFolder); requestStates = new(); }
+        if (string.IsNullOrWhiteSpace(registrationOptions.Folder)) registrationOptions = registrationOptions with { Folder = DefaultRegistrationFolder };
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+        timer.Tick += async (_, _) =>
+        {
+            if (!registrationOptions.Open || identity == null || client == null || busy || connecting || page == "settings") return;
+            var requests = ReadRegistrationRequests().Where(request => requestStates.TryGetValue(request.Id, out var state)
+                ? state.Status is "invited" or "row" || (registrationOptions.Automatic && state.Status == "manual")
+                : registrationOptions.Automatic).ToArray();
+            if (requests.Length == 0) return;
+            await RunAsync(async () =>
+            {
+                var previous = requests.ToDictionary(request => request.Id, request => requestStates.GetValueOrDefault(request.Id));
+                foreach (var request in requests)
+                {
+                    try { await ApproveRegistrationAsync(request); }
+                    catch (Exception ex) { Status.Text = ex.Message; }
+                }
+                if (page == "users" && requests.Any(request => !Equals(previous[request.Id], requestStates.GetValueOrDefault(request.Id)))) await LoadPageAsync("users");
+            });
+        };
+        timer.Start(); Closing += (_, _) => timer.Stop();
+    }
+
+    private IReadOnlyList<RegistrationRequest> ReadRegistrationRequests()
+    {
+        if (!Directory.Exists(registrationOptions.Folder) || registrationOptions.Code.Length == 0) return Array.Empty<RegistrationRequest>();
+        var requests = new List<RegistrationRequest>();
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(registrationOptions.Folder, "*.json", SearchOption.TopDirectoryOnly).Take(500))
+            {
+                try
+                {
+                    var request = RegistrationRequest.Read(file);
+                    if (request.Code.Equals(registrationOptions.Code, StringComparison.Ordinal)) requests.Add(request);
+                }
+                catch { /* Invalid or incompletely synchronized files remain unprocessed. */ }
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return requests.GroupBy(request => request.Email, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.FirstOrDefault(request => requestStates.ContainsKey(request.Id)) ?? group.First()).ToArray();
+    }
+
+    private void WriteLocalJson<T>(string path, T value)
+    {
+        Directory.CreateDirectory(root);
+        string temporary = path + ".tmp";
+        File.WriteAllText(temporary, JsonSerializer.Serialize(value, WorkspaceConfiguration.Json));
+        Compat.MoveOverwrite(temporary, path);
+    }
+
+    private void SetRequestState(RegistrationRequest request, string status, int? rowId = null, string? detail = null)
+    {
+        requestStates[request.Id] = new RequestState(request.Email, status, rowId, detail);
+        WriteLocalJson(RegistrationStatePath, requestStates);
+    }
+
+    private async Task ApproveRegistrationAsync(RegistrationRequest request, bool retryInvitation = false)
+    {
+        if (!registrationOptions.Open || !request.Code.Equals(registrationOptions.Code, StringComparison.Ordinal)) throw new InvalidOperationException(L.T("Die Registrierung ist geschlossen oder der Code wurde geändert.", "Registration is closed or the code has changed."));
+        if (client == null || identity == null) throw new UnauthorizedAccessException(L.T("Admin-Anmeldung erforderlich.", "Admin sign-in required."));
+        requestStates.TryGetValue(request.Id, out var state);
+        if (state != null && !state.Email.Equals(request.Email, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException(L.T("Die Anfrage-ID gehört zu einer anderen E-Mail-Adresse.", "The request ID belongs to a different email address."));
+        if (state?.Status is "approved" or "rejected") return;
+        WorkspaceGuest guest;
+        try { guest = await client.FindGuestAsync(config.VotesUrl, request.Email); }
+        catch (GuestNotFoundException)
+        {
+            if (state?.Status == "invited") { Status.Text = L.T("Warte auf die Annahme der Microsoft-Einladung.", "Waiting for the Microsoft invitation to be accepted."); return; }
+            if ((state?.Status is "share-error" or "sending" or "row") && !retryInvitation)
+                throw new InvalidOperationException(L.T("Gast wartet auf die Microsoft-Freigabe. Bitte nach Annahme erneut prüfen.", "Guest is waiting for Microsoft approval. Check again after it has been accepted."));
+            SetRequestState(request, "sending");
+            try { await client.InviteGuestAsync(config, request.Email); SetRequestState(request, "invited"); }
+            catch (Exception ex) { SetRequestState(request, "share-error", detail: ex.Message); throw; }
+            return;
+        }
+        var roster = await client.ReadListAsync(config.VotesUrl);
+        var participants = await client.ReadParticipantsAsync(roster);
+        var existing = participants.SingleOrDefault(entry => entry.Voters.Any(voter => voter.Id == guest.Id));
+        if (existing != null)
+        {
+            await client.AssignGuestAsync(config, roster, existing.Item, guest);
+            SetRequestState(request, "approved"); return;
+        }
+        SharePointItem row;
+        if (state?.RowId is int rowId) row = roster.Items.SingleOrDefault(item => item.Id == rowId) ?? throw new InvalidOperationException(L.T("Der zuvor angelegte Teilnehmer fehlt. Bitte manuell zuweisen.", "The participant created earlier is missing. Please assign manually."));
+        else
+        {
+            row = await client.CreateParticipantAsync(roster, request.Name);
+            SetRequestState(request, "row", row.Id);
+            roster = await client.ReadListAsync(config.VotesUrl);
+            row = roster.Items.Single(item => item.Id == row.Id);
+        }
+        await client.AssignGuestAsync(config, roster, row, guest);
+        SetRequestState(request, "approved");
+    }
+
+    // Automatic approval is meant only for the time while the crew registers. Remind the admin while it is on.
+    private void AddAutoApprovalReminder()
+    {
+        if (!registrationOptions.Open || !registrationOptions.Automatic) return;
+        var card = Card(L.T("Automatische Freigabe ist aktiv", "Automatic approval is on"), L.T("Jeder mit der EXE und dem Einladungscode erhält automatisch Zugang. Sind alle registriert, unter Benutzer → Registrierung die automatische Freigabe abschalten oder die Registrierung schließen.", "Anyone with the EXE and the invite code gets access automatically. Once everyone is registered, turn off automatic approval or close registration under Users → Registration."));
+    }
+
+    private void ShowRegistrationAdmin()
+    {
+        var card = Card(L.T("Registrierung", "Registration"), L.T("Anfragen werden aus einem separaten, lokalen OneDrive-Dateianforderungsordner gelesen. Automatik arbeitet nur bei geöffneter Admin-App.", "Requests are read from a separate, locally synced OneDrive file request folder. Automatic approval only runs while the admin window is open."));
+        var folder = Field(card, L.T("Synchronisierter Registrierungsordner", "Synced registration folder"), registrationOptions.Folder);
+        Button(card, L.T("ORDNER AUSWÄHLEN", "CHOOSE FOLDER"), (_, _) => { var dialog = new OpenFolderDialog { Title = L.T("Synchronisierten Registrierungsordner auswählen", "Choose the synced registration folder") }; if (dialog.ShowDialog(this) == true) folder.Text = dialog.FolderName; }, true);
+        var code = Field(card, L.T("Einladungscode (mindestens 4 Ziffern)", "Invite code (at least 4 digits)"), registrationOptions.Code);
+        var open = new CheckBox { Content = L.T("Registrierung geöffnet", "Registration open"), IsChecked = registrationOptions.Open, Foreground = Accent, Margin = new Thickness(0, 10, 0, 5) };
+        var auto = new CheckBox { Content = L.T("Gültige Anfragen automatisch freigeben", "Approve valid requests automatically"), IsChecked = registrationOptions.Automatic, Foreground = Accent, Margin = new Thickness(0, 0, 0, 10) };
+        card.Children.Add(open); card.Children.Add(auto);
+        Button(card, L.T("REGISTRIERUNG SPEICHERN", "SAVE REGISTRATION"), async (_, _) =>
+        {
+            try
+            {
+                if (open.IsChecked == true && (!Directory.Exists(folder.Text) || !RegistrationRequest.IsValidCode(code.Text.Trim()))) throw new InvalidOperationException(L.T("Registrierungsordner und einen Einladungscode mit mindestens 4 Ziffern angeben.", "Enter the registration folder and an invite code with at least 4 digits."));
+                if (open.IsChecked == true && auto.IsChecked == true && !registrationOptions.Automatic && !Confirm(L.T("Automatische Freigabe für Registrierungsanfragen mit diesem Einladungscode einschalten?", "Turn on automatic approval for registration requests with this invite code?"))) return;
+                registrationOptions = new(folder.Text.Trim(), code.Text.Trim(), open.IsChecked == true, auto.IsChecked == true, config.VotesUrl);
+                WriteLocalJson(RegistrationSettingsPath, registrationOptions);
+                await RenderPageAsync("users");
+            }
+            catch (Exception ex) { Status.Text = ex.Message; }
+        });
+        var requests = Card(L.T("Registrierungsanfragen", "Registration requests"));
+        foreach (var request in ReadRegistrationRequests())
+        {
+            requestStates.TryGetValue(request.Id, out var state);
+            requests.Children.Add(Label(request.Name + " · " + request.Email + " · " + (state?.Status switch { "approved" => L.T("Freigegeben", "Approved"), "rejected" => L.T("Abgelehnt", "Rejected"), "invited" => L.T("Microsoft-Einladung gesendet – warte auf Annahme", "Microsoft invitation sent – waiting for acceptance"), "manual" => L.T("Vorherige Einladung fehlgeschlagen – erneut freigeben", "Previous invitation failed – approve again"), "share-error" or "sending" => L.T("Microsoft-Freigabe konnte nicht bestätigt werden", "Microsoft approval could not be confirmed"), _ => L.T("Offen", "Open") }), 14, Muted));
+            if (!string.IsNullOrWhiteSpace(state?.Detail)) requests.Children.Add(Label(state!.Detail!, 13, Muted));
+            if (state?.Status is "approved" or "rejected") continue;
+            var buttons = new WrapPanel(); requests.Children.Add(buttons);
+            Button(buttons, L.T("FREIGEBEN / ERNEUT PRÜFEN", "APPROVE / CHECK AGAIN"), async (_, _) => await RunAsync(async () =>
+            {
+                try { await ApproveRegistrationAsync(request, retryInvitation: true); }
+                finally { await LoadPageAsync("users"); }
+            }));
+            Button(buttons, L.T("ABLEHNEN", "REJECT"), async (_, _) => await RunAsync(async () => { SetRequestState(request, "rejected"); await LoadPageAsync("users"); }), true);
+        }
+    }
+}

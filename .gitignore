@@ -1,0 +1,11 @@
+bin/
+obj/
+.dotnet/
+release/
+data/
+_archiv/
+*.zip
+*.part
+# Enthält echte Freigabe- und Dateianforderungslinks – nie committen oder pushen.
+Microsoft365/dhn-workspace.configured.json
+*.exe
