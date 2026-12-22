@@ -54,6 +54,7 @@ public partial class MainWindow
             var entry = new DownloadEntry(new DownloadRecord(package, Path.Combine(directory, fileName), package.Mode == "zip" ? installDirectory! : ""));
             downloads.Insert(0, entry);
             SaveDownloads();
+            if (activePage == "catalog") RefreshCatalogFromCache();
             await TransferAsync(entry);
         }
         catch (Exception ex) { Status.Text = ex.Message; }

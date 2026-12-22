@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -277,17 +278,25 @@ public partial class MainWindow
             var cover = cachedFiles.FirstOrDefault(file => SharePointClient.IsCover(file.Name) && file.Name == SharePointClient.Metadata(item, list, "DhnCover"));
             if (cover != null) _ = LoadCoverAsync(image, list.Api, cover, render);
             var description = SharePointClient.Value(item, list, "Beschreibung");
-            if (description.Length != 0) { var detail = Label(description, 13, Muted); detail.MaxHeight = 65; detail.Margin = new Thickness(0, 8, 0, 0); card.Children.Add(detail); }
+            if (description.Length != 0) { var detail = Label(description, 13, Muted); detail.MaxHeight = 38; detail.Margin = new Thickness(0, 2, 0, 0); detail.TextTrimming = TextTrimming.CharacterEllipsis; detail.ToolTip = description; card.Children.Add(detail); }
             AddInstallationSummary(card, id, version);
-            var actions = new WrapPanel(); card.Children.Add(actions);
+            // One compact row: play/install on the left, the vote button on the right.
+            var actions = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 10, 0, 0) }; card.Children.Add(actions);
+            var left = new StackPanel { Orientation = Orientation.Horizontal }; DockPanel.SetDock(left, Dock.Left);
             bool updated = installed != null && installed.Version == version && installed.Checksum.Equals(checksum, StringComparison.OrdinalIgnoreCase);
             var readySetup = downloads.FirstOrDefault(entry => entry.Package.Id == id && entry.Package.Checksum == checksum && entry.State == "Setup bereit" && File.Exists(entry.FilePath));
+            var running = downloads.FirstOrDefault(entry => entry.Package.Id == id && !entry.IsComplete && entry.State != "Abgebrochen");
             var gamePackage = package == null ? null : new GamePackage(id, item.Title, version, checksum, startExe, mode, package);
-            if (installed != null)
+            if (installed != null && (updated || running == null))
             {
-                var play = Action(L.T("Spielen", "Play")); play.Click += (_, _) => LaunchGame(installed); actions.Children.Add(play);
+                var play = Action(L.T("Spielen", "Play")); play.Margin = new Thickness(0, 0, 8, 0); play.Click += (_, _) => LaunchGame(installed); left.Children.Add(play);
             }
-            if (!updated || installed == null)
+            if (running != null)
+            {
+                var progress = ProgressButton(running); progress.Click += (_, _) => { if (running.CanResume) BeginPackageInstall(running.Package); else _ = ShowPageAsync("downloads"); };
+                left.Children.Add(progress);
+            }
+            else if (!updated || installed == null)
             {
                 string label = readySetup != null ? L.T("Setup starten", "Start setup") : mode == "zip" ? installed != null ? L.T("Aktualisieren", "Update") : L.T("Installieren", "Install") : L.T("Herunterladen", "Download");
                 if (readySetup == null && package != null && package.Length > 0) label += "  ·  " + FormatSize(package.Length);
@@ -299,17 +308,15 @@ public partial class MainWindow
                     else BeginPackageInstall(gamePackage);
                 }, gamePackage?.Mode == "zip" && checksum.Length == 64 ? async (_, _) => await InstallExistingZipAsync(gamePackage) : null,
                     (_, _) => LinkGameExe(id, item.Title, version, checksum));
-                actions.Children.Add(split);
+                split.Margin = new Thickness(0);
+                left.Children.Add(split);
             }
+            actions.Children.Add(left);
             if (votesAvailable)
             {
-                int votes = VoteCount(id); bool mine = IsMyVote(id); string gameTitle = item.Title;
-                var vote = Action(mine ? L.T("✓ Gewählt", "✓ Voted") : L.T("Als nächstes", "Up next"));
-                vote.Background = new SolidColorBrush(mine ? Color.FromRgb(32, 113, 127) : Color.FromRgb(90, 53, 177)); vote.Foreground = Brushes.White;
-                vote.Margin = new Thickness(0); vote.Click += async (_, _) => await CastVoteAsync(id, gameTitle);
-                var footer = new DockPanel { LastChildFill = false }; DockPanel.SetDock(vote, Dock.Left); footer.Children.Add(vote);
-                var count = Label(L.T($"{votes} {(votes == 1 ? "Stimme" : "Stimmen")}", $"{votes} {(votes == 1 ? "vote" : "votes")}"), 13, Muted); count.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(count, Dock.Right); footer.Children.Add(count);
-                card.Children.Add(new Border { Background = new SolidColorBrush(Color.FromRgb(18, 19, 34)), BorderBrush = new SolidColorBrush(Color.FromRgb(76, 57, 123)), BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(12, 12, 12, 10), Margin = new Thickness(0, 15, 0, 0), CornerRadius = new CornerRadius(0, 0, 17, 17), Child = footer });
+                string gameTitle = item.Title;
+                var vote = VoteButton(VoteCount(id), IsMyVote(id), async () => await CastVoteAsync(id, gameTitle));
+                DockPanel.SetDock(vote, Dock.Right); actions.Children.Add(vote);
             }
         }
         foreach (var game in installedGames.Where(game => !represented.Contains(game.Id) && File.Exists(game.Executable) && game.Title.Contains(catalogSearch, StringComparison.OrdinalIgnoreCase)))
@@ -340,6 +347,44 @@ public partial class MainWindow
         return group;
     }
 
+    private static Brush GradientBrush() => new LinearGradientBrush(Color.FromRgb(0x69, 0x45, 0xD4), Color.FromRgb(0x24, 0x7C, 0xA5), 0);
+
+    // "Next · 3": filled with the gradient when it is your own vote, otherwise only outlined.
+    private FrameworkElement VoteButton(int votes, bool mine, Func<Task> click)
+    {
+        var button = Action(votes > 0 ? $"Next  ·  {votes}" : "Next");
+        button.Margin = new Thickness(0); button.Padding = new Thickness(14, 10, 14, 10); button.VerticalAlignment = VerticalAlignment.Center;
+        button.ToolTip = (mine ? L.T("Deine Stimme. Nochmal klicken zieht sie zurück.", "Your vote. Click again to withdraw it.")
+            : L.T("Für dieses Spiel als Nächstes stimmen.", "Vote for this game to be played next."))
+            + "\n" + L.T($"{votes} {(votes == 1 ? "Stimme" : "Stimmen")}", $"{votes} {(votes == 1 ? "vote" : "votes")}");
+        button.Click += async (_, _) => await click();
+        if (mine) { button.Background = GradientBrush(); return button; }
+        button.Background = new SolidColorBrush(Color.FromRgb(0x16, 0x17, 0x2C)); button.Foreground = Accent; button.Padding = new Thickness(12.5, 8.5, 12.5, 8.5);
+        return new Border { CornerRadius = new CornerRadius(15), BorderThickness = new Thickness(1.5), BorderBrush = GradientBrush(), VerticalAlignment = VerticalAlignment.Center, Child = button };
+    }
+
+    // While a game downloads, its install button fills up like a progress bar.
+    private Button ProgressButton(DownloadEntry entry)
+    {
+        var button = Action(""); button.Margin = new Thickness(0); button.MinWidth = 170;
+        var start = Color.FromRgb(0x69, 0x45, 0xD4); var end = Color.FromRgb(0x24, 0x7C, 0xA5); var track = Color.FromRgb(0x29, 0x26, 0x41);
+        void Paint()
+        {
+            double p = entry.State == "Entpacke …" || entry.State == "Prüfe Datei …" ? 1 : entry.Progress / 100;
+            var brush = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 0) };
+            brush.GradientStops.Add(new GradientStop(start, 0)); brush.GradientStops.Add(new GradientStop(end, Math.Max(p, 0.001)));
+            brush.GradientStops.Add(new GradientStop(track, Math.Max(p, 0.001))); brush.GradientStops.Add(new GradientStop(track, 1));
+            button.Background = brush;
+            string text = entry.State == "Lädt …" ? L.T("Lädt", "Downloading") : L.State(entry.State).TrimEnd(' ', '…');
+            button.Content = entry.State is "Entpacke …" or "Prüfe Datei …" or "Wartet auf Entpacken …" ? L.State(entry.State) : $"{text}  ·  {entry.Progress:F0} %";
+            button.ToolTip = entry.CanResume ? L.T("Klicken zum Fortsetzen", "Click to resume") : L.T("Klicken für die Downloads", "Click to open downloads");
+        }
+        PropertyChangedEventHandler changed = (_, args) => { if (args.PropertyName == nameof(DownloadEntry.State)) { if (button.Dispatcher.CheckAccess()) Paint(); else button.Dispatcher.BeginInvoke((Action)Paint); } };
+        entry.PropertyChanged += changed; button.Unloaded += (_, _) => entry.PropertyChanged -= changed;
+        Paint();
+        return button;
+    }
+
     private StackPanel GameTile(Panel target, string title, string badge, string version)
     {
         var card = new StackPanel();
@@ -349,10 +394,10 @@ public partial class MainWindow
         var image = new CoverView(); hero.Children.Add(image);
         var mark = new Border { Background = new SolidColorBrush(Color.FromArgb(230, 15, 24, 35)), CornerRadius = new CornerRadius(10), Padding = new Thickness(10, 6, 10, 6), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(8), Child = Label(badge, 11, Accent, true) };
         hero.Children.Add(mark); card.Children.Add(hero); card.Tag = image;
-        var heading = Label(title, 21, null, true); heading.Margin = new Thickness(0, 13, 0, 5);
+        var heading = Label(title, 20, null, true); heading.Margin = new Thickness(0, 10, 0, 2);
         if (!string.IsNullOrWhiteSpace(version)) heading.Inlines.Add(new System.Windows.Documents.Run($" ({version})") { FontSize = 12, Foreground = Muted, FontWeight = FontWeights.Normal });
         card.Children.Add(heading);
-        target.Children.Add(new Border { Width = TileWidth, MinHeight = 285, Margin = new Thickness(0, 0, TileGap, 14), Padding = new Thickness(12), CornerRadius = new CornerRadius(24), Background = new LinearGradientBrush(Color.FromRgb(26, 26, 48), Color.FromRgb(16, 22, 37), 95), BorderBrush = new LinearGradientBrush(Color.FromRgb(96, 62, 156), Color.FromRgb(36, 80, 107), 45), BorderThickness = new Thickness(1), Child = card });
+        target.Children.Add(new Border { Width = TileWidth, Margin = new Thickness(0, 0, TileGap, 14), Padding = new Thickness(12), CornerRadius = new CornerRadius(24), Background = new LinearGradientBrush(Color.FromRgb(26, 26, 48), Color.FromRgb(16, 22, 37), 95), BorderBrush = new LinearGradientBrush(Color.FromRgb(96, 62, 156), Color.FromRgb(36, 80, 107), 45), BorderThickness = new Thickness(1), Child = card });
         return card;
     }
 
