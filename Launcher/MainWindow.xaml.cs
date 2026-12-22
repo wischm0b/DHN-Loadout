@@ -178,6 +178,7 @@ public partial class MainWindow : Window
             "suggestions" => (L.T("Spielvorschläge", "Game suggestions"), L.T("Neue Spiele für eure nächste LAN sammeln.", "Collect new games for your next LAN."), configuration.IsConfigured ? SharePointClient.CommunityListUrl(configuration, CommunityKind.Suggestions) : ""),
             "info" => (L.T("LAN-Infos", "LAN info"), L.T("Informationen und Planung für eure LAN-Party.", "Info and planning for your LAN party."), configuration.IsConfigured ? SharePointClient.CommunityListUrl(configuration, CommunityKind.Info) : ""),
             "chat" => ("Chat", L.T("Absprachen mit der Crew. Neue Nachrichten erscheinen nach wenigen Sekunden.", "Talk with the crew. New messages show up within seconds."), configuration.IsConfigured ? SharePointClient.CommunityListUrl(configuration, CommunityKind.Chat) : ""),
+            "crew" => ("Crew", L.T("Alle aus der Crew und wer gerade online ist.", "Everyone in the crew and who is online right now."), configuration.IsConfigured ? SharePointClient.CommunityListUrl(configuration, CommunityKind.Presence) : ""),
             _ => ("DHN Loadout", "", "")
         };
         PageTitle.Text = title;
@@ -213,7 +214,7 @@ public partial class MainWindow : Window
             pendingNativeResource = url;
             // The default community lists may have a server-generated URL different from their title.
             // Establish the Microsoft session on the existing catalogue before resolving them by title.
-            string navigationUrl = page is "suggestions" or "info" or "chat" ? (configuration.CatalogUrl.Length != 0 ? configuration.CatalogUrl : configuration.VotesUrl) : url;
+            string navigationUrl = page is "suggestions" or "info" or "chat" or "crew" ? (configuration.CatalogUrl.Length != 0 ? configuration.CatalogUrl : configuration.VotesUrl) : url;
             Browser.CoreWebView2.Navigate(navigationUrl);
             Status.Text = L.T("Verbinde mit dem DHN-Workspace …", "Connecting to the DHN workspace …");
         }

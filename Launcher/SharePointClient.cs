@@ -9,7 +9,7 @@ internal sealed record SharePointItem(int Id, string Title, string ETag, string 
 internal sealed record SharePointList(string Api, IReadOnlyList<SharePointField> Fields, IReadOnlyList<SharePointItem> Items);
 internal sealed record SharePointFile(string Name, string ServerPath, long Length);
 internal sealed record SharePointItemRights(bool CanEdit, bool CanDelete, bool Verified);
-internal enum CommunityKind { Suggestions, Info, Installations, Chat, Votes, Comments, Requests, Names }
+internal enum CommunityKind { Suggestions, Info, Installations, Chat, Votes, Comments, Requests, Names, Presence }
 // Author and Created are stamped by SharePoint and cannot be chosen by the participant who writes the entry.
 internal sealed record CommunityEntry(int Id, string Title, string Text, string GameId, string Version, string Source, int AuthorId, string AuthorName, DateTime CreatedUtc, string Target = "", string Folder = "");
 internal sealed class SharePointRequestException(int status, string detail = "") : IOException(L.T($"Der Workspace konnte nicht geladen werden (REST-Status {status}).", $"The workspace could not be loaded (REST status {status}).") + (detail.Length == 0 ? "" : " " + detail))
@@ -139,7 +139,7 @@ internal sealed partial class SharePointClient(CoreWebView2 browser)
     {
         (CommunityKind.Suggestions, "DHN-Spielvorschlaege"), (CommunityKind.Info, "DHN-LAN-Infos"),
         (CommunityKind.Installations, "DHN-Installationen"), (CommunityKind.Chat, "DHN-Chat"), (CommunityKind.Votes, "DHN-Stimmen"),
-        (CommunityKind.Comments, "DHN-Kommentare"), (CommunityKind.Requests, "DHN-Dateiauftraege"), (CommunityKind.Names, "DHN-Namen")
+        (CommunityKind.Comments, "DHN-Kommentare"), (CommunityKind.Requests, "DHN-Dateiauftraege"), (CommunityKind.Names, "DHN-Namen"), (CommunityKind.Presence, "DHN-Online")
     };
 
     public static string CommunityListName(CommunityKind kind) => CommunityLists.Single(entry => entry.Kind == kind).Name;
@@ -248,6 +248,7 @@ internal sealed partial class SharePointClient(CoreWebView2 browser)
         CommunityKind.Comments => new[] { "DhnGameId", "DhnDescription" },
         CommunityKind.Requests => new[] { "DhnGameId", "DhnTarget", "DhnFolder", "DhnDescription" },
         CommunityKind.Names => new[] { "DhnTarget" },
+        CommunityKind.Presence => new[] { "DhnGameId" },
         CommunityKind.Suggestions => Array.Empty<string>(), // its description field may carry another internal name
         _ => new[] { "DhnDescription" }
     };

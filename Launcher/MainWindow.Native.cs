@@ -146,6 +146,7 @@ public partial class MainWindow
                 StartUnreadPolling();
                 try { SaveCatalogCache(); } catch { }
                 UpdateAccountControls(true); initialSync = false;
+                StartPresence();
                 // Only after UpdateAccountControls: the update check needs workspaceAuthenticated, which is set there.
                 // Called earlier, the first sync of every session skipped the check.
                 _ = CheckForUpdateAsync(files);
@@ -165,6 +166,11 @@ public partial class MainWindow
                 if (cachedCatalog == null) { cachedCatalog = await client.ReadListAsync(configuration.CatalogUrl); if (version != nativeVersion) return; }
                 await LoadVotesAsync(client, version); if (version != nativeVersion) return; ShowVotes();
             }
+            else if (page == "crew")
+            {
+                await LoadCrewAsync(client);
+                if (version != nativeVersion) return;
+            }
             else if (page == "chat")
             {
                 adminIdentityTask ??= ReadAdminAsync(client);
@@ -179,7 +185,7 @@ public partial class MainWindow
                 if (page == "suggestions") { await LoadSuggestionExtrasAsync(client); if (version != nativeVersion) return; ShowSuggestions(list); }
                 else ShowCommunity(list, false);
             }
-            UpdateAccountControls(true); initialSync = false; _ = CheckAdminAsync(client);
+            UpdateAccountControls(true); initialSync = false; _ = CheckAdminAsync(client); StartPresence();
             Browser.Visibility = WebPanel.Visibility = Visibility.Collapsed; NativePanel.Visibility = Visibility.Visible;
             Status.Text = L.T("DHN-Workspace synchronisiert.", "DHN workspace synced.");
         }

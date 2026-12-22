@@ -435,6 +435,7 @@ internal sealed partial class SharePointClient
         CommunityKind.Comments => new[] { ("DhnGameId", 2), ("DhnDescription", 3) },
         CommunityKind.Requests => new[] { ("DhnGameId", 2), ("DhnTarget", 2), ("DhnFolder", 3), ("DhnDescription", 3) },
         CommunityKind.Names => new[] { ("DhnTarget", 2) },
+        CommunityKind.Presence => new[] { ("DhnGameId", 2) },
         _ => new[] { ("DhnDescription", 3) }
     };
 
