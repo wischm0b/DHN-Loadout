@@ -370,6 +370,7 @@ internal sealed partial class SharePointClient
         await GrantRoleAsync(votes.Api, ListEndpoint(votes.Api, ""), guest.Id, ReadRoleId);
         await GrantRoleAsync(votes.Api, rowResource, guest.Id, voteRole);
         await GrantCommunityAsync(config, guest);
+        await SetNameAsync(config, guest.Id, row.Title);
     }
 
     private async Task RevokeAtAsync(string listUrl, Uri resource, int principal)
@@ -433,13 +434,14 @@ internal sealed partial class SharePointClient
         CommunityKind.Votes => new[] { ("DhnGameId", 2) },
         CommunityKind.Comments => new[] { ("DhnGameId", 2), ("DhnDescription", 3) },
         CommunityKind.Requests => new[] { ("DhnGameId", 2), ("DhnTarget", 2), ("DhnFolder", 3), ("DhnDescription", 3) },
+        CommunityKind.Names => new[] { ("DhnTarget", 2) },
         _ => new[] { ("DhnDescription", 3) }
     };
 
     // LAN-Infos are read-only for guests. Everything else may be read and added to, never changed or deleted,
     // so the server-stamped author of every entry stays trustworthy.
     private async Task<int> CommunityRoleAsync(WorkspaceConfiguration config, CommunityKind kind) =>
-        kind is CommunityKind.Info or CommunityKind.Requests ? ReadRoleId : await SuggestionRoleIdAsync(config.VotesUrl);
+        kind is CommunityKind.Info or CommunityKind.Requests or CommunityKind.Names ? ReadRoleId : await SuggestionRoleIdAsync(config.VotesUrl);
 
     public async Task SetupCommunityAsync(WorkspaceConfiguration config, IReadOnlyList<WorkspaceGuest> guests)
     {
@@ -569,5 +571,17 @@ internal sealed partial class SharePointClient
         var uri = new Uri(config.LibraryUrl);
         var parts = uri.Query.TrimStart('?').Split('&').Where(part => part.Length != 0 && !part.StartsWith("id=", StringComparison.OrdinalIgnoreCase));
         return uri.GetLeftPart(UriPartial.Path) + "?" + string.Join("&", new[] { "id=" + Uri.EscapeDataString(folder) }.Concat(parts));
+    }
+
+    // Writes a crew name only when it changed. Missing list (not synced yet) is skipped silently.
+    public async Task SetNameAsync(WorkspaceConfiguration config, int userId, string name, IReadOnlyDictionary<int, string>? known = null)
+    {
+        name = name.Trim();
+        if (name.Length == 0) return;
+        string url = CommunityListUrl(config, CommunityKind.Names);
+        if (!await CommunityListExistsAsync(url)) return;
+        known ??= await ReadNamesAsync(config);
+        if (known.TryGetValue(userId, out var current) && current == name) return;
+        await AddEntryAsync(url, CommunityKind.Names, name, new Dictionary<string, string> { ["DhnTarget"] = userId.ToString(CultureInfo.InvariantCulture) });
     }
 }

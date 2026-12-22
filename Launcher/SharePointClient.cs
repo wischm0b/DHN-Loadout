@@ -9,7 +9,7 @@ internal sealed record SharePointItem(int Id, string Title, string ETag, string 
 internal sealed record SharePointList(string Api, IReadOnlyList<SharePointField> Fields, IReadOnlyList<SharePointItem> Items);
 internal sealed record SharePointFile(string Name, string ServerPath, long Length);
 internal sealed record SharePointItemRights(bool CanEdit, bool CanDelete, bool Verified);
-internal enum CommunityKind { Suggestions, Info, Installations, Chat, Votes, Comments, Requests }
+internal enum CommunityKind { Suggestions, Info, Installations, Chat, Votes, Comments, Requests, Names }
 // Author and Created are stamped by SharePoint and cannot be chosen by the participant who writes the entry.
 internal sealed record CommunityEntry(int Id, string Title, string Text, string GameId, string Version, string Source, int AuthorId, string AuthorName, DateTime CreatedUtc, string Target = "", string Folder = "");
 internal sealed class SharePointRequestException(int status, string detail = "") : IOException(L.T($"Der Workspace konnte nicht geladen werden (REST-Status {status}).", $"The workspace could not be loaded (REST status {status}).") + (detail.Length == 0 ? "" : " " + detail))
@@ -139,7 +139,7 @@ internal sealed partial class SharePointClient(CoreWebView2 browser)
     {
         (CommunityKind.Suggestions, "DHN-Spielvorschlaege"), (CommunityKind.Info, "DHN-LAN-Infos"),
         (CommunityKind.Installations, "DHN-Installationen"), (CommunityKind.Chat, "DHN-Chat"), (CommunityKind.Votes, "DHN-Stimmen"),
-        (CommunityKind.Comments, "DHN-Kommentare"), (CommunityKind.Requests, "DHN-Dateiauftraege")
+        (CommunityKind.Comments, "DHN-Kommentare"), (CommunityKind.Requests, "DHN-Dateiauftraege"), (CommunityKind.Names, "DHN-Namen")
     };
 
     public static string CommunityListName(CommunityKind kind) => CommunityLists.Single(entry => entry.Kind == kind).Name;
@@ -218,6 +218,18 @@ internal sealed partial class SharePointClient(CoreWebView2 browser)
         .Where(entry => entry.AuthorId != 0).GroupBy(entry => entry.AuthorId).Select(group => group.MaxBy(entry => entry.Id)!)
         .Where(entry => entry.GameId.Length != 0).ToDictionary(entry => entry.AuthorId);
 
+    // Crew names: the admin keeps one entry per Microsoft account (newest wins), so everyone sees the
+    // participant name instead of the Microsoft account name. Guests can only read this list.
+    public static Dictionary<int, string> CurrentNames(IEnumerable<CommunityEntry> entries) => entries
+        .Where(entry => int.TryParse(entry.Target, out _) && entry.Title.Trim().Length != 0)
+        .GroupBy(entry => int.Parse(entry.Target)).ToDictionary(group => group.Key, group => group.MaxBy(entry => entry.Id)!.Title.Trim());
+
+    public async Task<Dictionary<int, string>> ReadNamesAsync(WorkspaceConfiguration config)
+    {
+        try { return CurrentNames(await ReadEntriesAsync(CommunityListUrl(config, CommunityKind.Names), CommunityKind.Names, 500)); }
+        catch (Exception ex) when (ex is SharePointRequestException or UnauthorizedAccessException) { return new Dictionary<int, string>(); }
+    }
+
     public async Task AddSuggestionAsync(SharePointList list, string title, string description)
     {
         if (string.IsNullOrWhiteSpace(title) || title.Length > 255 || description.Length > 4000) throw new InvalidDataException(L.T("Bitte Titel und Beschreibung prüfen.", "Please check title and description."));
@@ -235,6 +247,7 @@ internal sealed partial class SharePointClient(CoreWebView2 browser)
         CommunityKind.Votes => new[] { "DhnGameId" },
         CommunityKind.Comments => new[] { "DhnGameId", "DhnDescription" },
         CommunityKind.Requests => new[] { "DhnGameId", "DhnTarget", "DhnFolder", "DhnDescription" },
+        CommunityKind.Names => new[] { "DhnTarget" },
         _ => new[] { "DhnDescription" }
     };
 

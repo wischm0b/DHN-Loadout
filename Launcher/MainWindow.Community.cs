@@ -70,6 +70,17 @@ public partial class MainWindow
         finally { unreadChecking = false; }
     }
 
+    private IReadOnlyDictionary<int, string> crewNames = new Dictionary<int, string>();
+
+    // The participant name the admin gave this account, otherwise the Microsoft account name.
+    private string Who(CommunityEntry entry) => crewNames.TryGetValue(entry.AuthorId, out var name) ? name : entry.AuthorName;
+
+    private async Task LoadCrewNamesAsync(SharePointClient client)
+    {
+        try { crewNames = await client.ReadNamesAsync(configuration); }
+        catch { /* Names are cosmetic; keep the previous ones. */ }
+    }
+
     private string CommunityUrl(CommunityKind kind) => SharePointClient.CommunityListUrl(configuration, kind);
 
     // Reporting is best effort: a missing list or a slow connection must never block an installation.
@@ -101,12 +112,12 @@ public partial class MainWindow
     // A discreet info symbol in the lower right corner of the cover; the details appear on hover.
     private void AddInstallationSummary(Panel card, string gameId, string catalogVersion)
     {
-        var owners = installations.Where(entry => entry.GameId == gameId).OrderBy(entry => entry.AuthorName, StringComparer.CurrentCultureIgnoreCase).ToArray();
+        var owners = installations.Where(entry => entry.GameId == gameId).OrderBy(entry => Who(entry), StringComparer.CurrentCultureIgnoreCase).ToArray();
         if (owners.Length == 0 || card.Children.Count == 0 || card.Children[0] is not Grid hero) return;
         var tip = new StackPanel { MaxWidth = 380 };
         tip.Children.Add(new TextBlock { Text = L.T($"Installiert bei {owners.Length} {(owners.Length == 1 ? "Person" : "Personen")}", $"Installed by {owners.Length} {(owners.Length == 1 ? "person" : "people")}"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
         foreach (var entry in owners)
-            tip.Children.Add(new TextBlock { TextWrapping = TextWrapping.Wrap, Text = $"{entry.AuthorName} · {(entry.Version.Length == 0 ? L.T("ohne Version", "no version") : entry.Version)}{(catalogVersion.Length != 0 && entry.Version != catalogVersion ? L.T(" (veraltet)", " (outdated)") : "")} · {entry.Source} · {entry.CreatedUtc.ToLocalTime():dd.MM.yyyy}" });
+            tip.Children.Add(new TextBlock { TextWrapping = TextWrapping.Wrap, Text = $"{Who(entry)} · {(entry.Version.Length == 0 ? L.T("ohne Version", "no version") : entry.Version)}{(catalogVersion.Length != 0 && entry.Version != catalogVersion ? L.T(" (veraltet)", " (outdated)") : "")} · {entry.Source} · {entry.CreatedUtc.ToLocalTime():dd.MM.yyyy}" });
         var icon = new Border
         {
             Width = 26, Height = 26, CornerRadius = new CornerRadius(13), Margin = new Thickness(8), Cursor = Cursors.Help,
@@ -124,6 +135,7 @@ public partial class MainWindow
     private async Task LoadChatAsync(SharePointClient client)
     {
         IReadOnlyList<CommunityEntry> entries;
+        await LoadCrewNamesAsync(client);
         try { entries = await client.ReadEntriesAsync(CommunityUrl(CommunityKind.Chat), CommunityKind.Chat, 150); }
         catch (SharePointRequestException ex) when (ex.StatusCode is 400 or 404)
         {
@@ -220,7 +232,7 @@ public partial class MainWindow
                 };
                 DockPanel.SetDock(remove, Dock.Right); header.Children.Add(remove);
             }
-            header.Children.Add(Label($"{message.AuthorName}  ·  {message.CreatedUtc.ToLocalTime():dd.MM. HH:mm}", 12, Accent, true));
+            header.Children.Add(Label($"{Who(message)}  ·  {message.CreatedUtc.ToLocalTime():dd.MM. HH:mm}", 12, Accent, true));
             card.Children.Add(header);
             var body = Label(message.Text, 15); body.Margin = new Thickness(0, 5, 0, 0); card.Children.Add(body);
             chatList.Children.Add(new Border { Background = CardBackground, CornerRadius = new CornerRadius(16), Padding = new Thickness(16, 12, 16, 12), Margin = new Thickness(0, 0, 0, 8), Child = card });

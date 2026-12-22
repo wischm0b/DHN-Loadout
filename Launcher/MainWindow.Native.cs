@@ -148,6 +148,7 @@ public partial class MainWindow
                 _ = CheckAdminAsync(client);
                 try { await LoadVotesAsync(client, version); if (version == nativeVersion) RefreshCatalogFromCache(); }
                 catch (Exception ex) { if (version == nativeVersion) Status.Text = L.T("Stimmen konnten nicht geladen werden: ", "Votes could not be loaded: ") + ex.Message; }
+                await LoadCrewNamesAsync(client);
                 await LoadInstallationsAsync(client);
                 if (version == nativeVersion) RefreshCatalogFromCache();
                 return;

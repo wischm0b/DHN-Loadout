@@ -23,6 +23,7 @@ public partial class MainWindow
     private async Task LoadSuggestionExtrasAsync(SharePointClient client)
     {
         try { myAccountId ??= await client.ReadCurrentUserIdAsync(configuration.VotesUrl); } catch { }
+        await LoadCrewNamesAsync(client);
         try { suggestionComments = await client.ReadEntriesAsync(CommunityUrl(CommunityKind.Comments), CommunityKind.Comments, 500); }
         catch { suggestionComments = Array.Empty<CommunityEntry>(); }
         try { uploadRequests = await client.ReadEntriesAsync(CommunityUrl(CommunityKind.Requests), CommunityKind.Requests, 200); }
@@ -105,7 +106,7 @@ public partial class MainWindow
         foreach (var comment in comments)
         {
             var line = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
-            line.Children.Add(Label($"{comment.AuthorName}  ·  {comment.CreatedUtc.ToLocalTime():dd.MM. HH:mm}", 11, Accent, true));
+            line.Children.Add(Label($"{Who(comment)}  ·  {comment.CreatedUtc.ToLocalTime():dd.MM. HH:mm}", 11, Accent, true));
             var body = Label(comment.Text, 14); body.Margin = new Thickness(0, 2, 0, 0); line.Children.Add(body);
             box.Children.Add(new Border { Background = new SolidColorBrush(Color.FromRgb(28, 29, 52)), CornerRadius = new CornerRadius(12), Padding = new Thickness(12, 8, 12, 8), Margin = new Thickness(0, 6, 0, 0), Child = line });
         }

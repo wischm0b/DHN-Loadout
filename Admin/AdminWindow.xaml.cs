@@ -217,13 +217,24 @@ public partial class AdminWindow : Window
                 var roster = await source.ReadListAsync(workspace.VotesUrl);
                 if (!Current()) return;
                 var participants = await source.ReadParticipantsAsync(roster);
-                if (Current()) ShowUsers(roster, participants); break;
+                if (!Current()) return;
+                // Keep the crew names in step with the participant slots, so renames reach every launcher.
+                var names = await source.ReadNamesAsync(workspace);
+                try
+                {
+                    foreach (var slot in participants)
+                        foreach (var voter in slot.Voters) await source.SetNameAsync(workspace, voter.Id, slot.Item.Title, names);
+                    names = await source.ReadNamesAsync(workspace);
+                }
+                catch (Exception ex) { Status.Text = ex.Message; }
+                if (Current()) ShowUsers(roster, participants, names); break;
             case "votes":
                 var voteCatalog = await source.ReadListAsync(workspace.CatalogUrl);
                 if (!Current()) return;
                 string votesUrl = SharePointClient.CommunityListUrl(workspace, CommunityKind.Votes);
                 var ballots = await source.CommunityListExistsAsync(votesUrl) ? await source.ReadEntriesAsync(votesUrl, CommunityKind.Votes, 500) : null;
-                if (Current()) ShowVotes(voteCatalog, ballots); break;
+                var voterNames = await source.ReadNamesAsync(workspace);
+                if (Current()) ShowVotes(voteCatalog, ballots, voterNames); break;
             case "suggestions": case "info":
                 string communityUrl = SharePointClient.CommunityListUrl(workspace, target == "suggestions" ? CommunityKind.Suggestions : CommunityKind.Info);
                 bool exists = await source.CommunityListExistsAsync(communityUrl);
@@ -236,7 +247,7 @@ public partial class AdminWindow : Window
                     string requestsUrl = SharePointClient.CommunityListUrl(workspace, CommunityKind.Requests);
                     if (await source.CommunityListExistsAsync(requestsUrl)) requests = await source.ReadEntriesAsync(requestsUrl, CommunityKind.Requests, 200);
                     var crew = await source.ReadParticipantsAsync(await source.ReadListAsync(workspace.VotesUrl));
-                    guests = crew.SelectMany(row => row.Voters).Where(guest => guest.Id != identity!.Id).GroupBy(guest => guest.Id).Select(group => group.First()).OrderBy(guest => guest.Name).ToArray();
+                    guests = crew.SelectMany(row => row.Voters.Select(voter => voter with { Name = row.Item.Title })).Where(guest => guest.Id != identity!.Id).GroupBy(guest => guest.Id).Select(group => group.First()).OrderBy(guest => guest.Name).ToArray();
                 }
                 if (Current()) ShowCommunityEditor(content, target == "suggestions", requests, guests); break;
             default:
@@ -627,11 +638,26 @@ public partial class AdminWindow : Window
 
     private void CancelUpload_Click(object sender, RoutedEventArgs e) => uploadCancellation?.Cancel();
 
-    private void ShowUsers(SharePointList list, IReadOnlyList<ParticipantAccess> participants)
+    private void ShowUsers(SharePointList list, IReadOnlyList<ParticipantAccess> participants, IReadOnlyDictionary<int, string> names)
     {
         SetPage(L.T("Benutzer", "Users"), L.T("Individuelle E-Mail-Zugänge verwalten.", "Manage personal email access."));
         var overview = Card(L.T("Teilnehmerplätze", "Participant slots"));
-        overview.Children.Add(Label(L.T($"{identity?.Name} (du, Besitzer) · voller Zugriff, ohne eigenen Teilnehmerplatz", $"{identity?.Name} (you, owner) · full access, no participant slot of its own"), 14, Accent));
+        string ownerName = identity != null && names.TryGetValue(identity.Id, out var nick) ? nick : identity?.Name ?? "";
+        overview.Children.Add(Label(L.T($"{ownerName} (du, Besitzer) · voller Zugriff, ohne eigenen Teilnehmerplatz", $"{ownerName} (you, owner) · full access, no participant slot of its own"), 14, Accent));
+        var ownerRow = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 10) };
+        var ownerSave = new Button { Content = L.T("SPEICHERN", "SAVE"), Margin = new Thickness(8, 5, 0, 12) };
+        DockPanel.SetDock(ownerSave, Dock.Right); ownerRow.Children.Add(ownerSave);
+        var ownerBox = new TextBox { Text = ownerName, ToolTip = L.T("So erscheinst du für die Crew in Chat, Kommentaren, Installationen und Abstimmung.", "How the crew sees you in chat, comments, installs and votes.") };
+        ownerRow.Children.Add(ownerBox);
+        overview.Children.Add(Label(L.T("Dein Anzeigename für die Crew", "Your display name for the crew"), 13, Muted));
+        overview.Children.Add(ownerRow);
+        ownerSave.Click += async (_, _) => await RunAsync(async () =>
+        {
+            if (identity == null) return;
+            if (!await client!.CommunityListExistsAsync(SharePointClient.CommunityListUrl(config, CommunityKind.Names))) throw new InvalidDataException(L.T("Zuerst unter Spielvorschläge auf ZUGRIFF SYNCHRONISIEREN klicken.", "Click SYNC ACCESS under Game suggestions first."));
+            await client.SetNameAsync(config, identity.Id, ownerBox.Text);
+            await LoadPageAsync("users"); Status.Text = L.T("Anzeigename gespeichert.", "Display name saved.");
+        });
         foreach (var row in participants)
         {
             var line = Label(row.Item.Title + "  ·  " + (row.Voters.Count == 0 ? L.T("Kein Gast zugewiesen", "No guest assigned") : string.Join(", ", row.Voters.Select(voter => voter.Email))), 14, row.Voters.Count == 0 ? Muted : Accent);
@@ -695,13 +721,13 @@ public partial class AdminWindow : Window
         ShowRegistrationAdmin();
     }
 
-    private void ShowVotes(SharePointList catalog, IReadOnlyList<CommunityEntry>? ballots)
+    private void ShowVotes(SharePointList catalog, IReadOnlyList<CommunityEntry>? ballots, IReadOnlyDictionary<int, string> names)
     {
         SetPage(L.T("Als nächstes", "Up next"), L.T("Ergebnisse einsehen und für die nächste Runde zurücksetzen.", "See the results and reset for the next round."));
         var result = Card(L.T("Ergebnisse", "Results"), L.T("Jedes Spiel im Katalog steht automatisch zur Wahl. Jede Person hat eine Stimme; es zählt ihre letzte Wahl.", "Every game in the catalog is up for voting. Everyone has one vote; the latest choice counts."));
         if (ballots == null) { result.Children.Add(Label(L.T("Die Abstimmung ist noch nicht eingerichtet. Unter Spielvorschläge auf ZUGRIFF SYNCHRONISIEREN klicken.", "Voting is not set up yet. Click SYNC ACCESS under Game suggestions."), 14, Muted)); return; }
         var current = SharePointClient.CurrentVotes(ballots);
-        var games = catalog.Items.Select(item => (item.Title, Voters: current.Values.Where(entry => entry.GameId == MainWindow.CatalogGameIdFor(catalog.Api, item.Id)).Select(entry => entry.AuthorName).OrderBy(name => name).ToArray()))
+        var games = catalog.Items.Select(item => (item.Title, Voters: current.Values.Where(entry => entry.GameId == MainWindow.CatalogGameIdFor(catalog.Api, item.Id)).Select(entry => names.TryGetValue(entry.AuthorId, out var name) ? name : entry.AuthorName).OrderBy(name => name).ToArray()))
             .OrderByDescending(game => game.Voters.Length).ThenBy(game => game.Title).ToArray();
         foreach (var game in games)
         {
