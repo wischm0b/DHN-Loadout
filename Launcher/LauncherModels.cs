@@ -30,14 +30,36 @@ internal sealed class DownloadEntry : INotifyPropertyChanged
     public bool IsComplete => state is "Abgeschlossen" or "Installiert" or "Setup bereit";
     public bool IsActive => Cancellation != null;
     public bool CanResume => !IsActive && !IsComplete && state != "Abgebrochen";
-    public void Update(long bytes, string status) { received = bytes; state = status; Changed(); }
-    public void SetState(string status) { state = status; Changed(); }
+    // Speed over the last few seconds, so short stalls or bursts don't make the estimate jump around.
+    private readonly Queue<(DateTime At, long Bytes)> samples = new();
+    private double bytesPerSecond;
+    public string Speed => state == "Lädt …" && bytesPerSecond > 0 ? $"{bytesPerSecond / 1e6:F1} MB/s" : "";
+    public string Remaining
+    {
+        get
+        {
+            if (state != "Lädt …" || bytesPerSecond < 1 || Package.File.Length <= received) return "";
+            var left = TimeSpan.FromSeconds((Package.File.Length - received) / bytesPerSecond);
+            return left.TotalHours >= 1 ? $"{(int)left.TotalHours} h {left.Minutes:D2} min" : left.TotalMinutes >= 1 ? $"{left.Minutes} min {left.Seconds:D2} s" : $"{Math.Max(1, left.Seconds)} s";
+        }
+    }
+    public void Update(long bytes, string status)
+    {
+        var now = DateTime.UtcNow;
+        if (status != "Lädt …" || bytes < received) { samples.Clear(); bytesPerSecond = 0; }
+        samples.Enqueue((now, bytes));
+        while (samples.Count > 2 && now - samples.Peek().At > TimeSpan.FromSeconds(5)) samples.Dequeue();
+        var first = samples.Peek(); double seconds = (now - first.At).TotalSeconds;
+        if (seconds >= 1) bytesPerSecond = (bytes - first.Bytes) / seconds;
+        received = bytes; state = status; Changed();
+    }
+    public void SetState(string status) { if (status != "Lädt …") { samples.Clear(); bytesPerSecond = 0; } state = status; Changed(); }
     public DownloadRecord Record => new(Package, FilePath, InstallRoot, state, ETag);
     public event PropertyChangedEventHandler? PropertyChanged;
     private void Notify([CallerMemberName] string? name = null) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
     private void Changed()
     {
-        Notify(nameof(Progress)); Notify(nameof(Size)); Notify(nameof(State)); Notify(nameof(StateText)); Notify(nameof(FilePath));
+        Notify(nameof(Progress)); Notify(nameof(Size)); Notify(nameof(State)); Notify(nameof(StateText)); Notify(nameof(FilePath)); Notify(nameof(Speed)); Notify(nameof(Remaining));
         Notify(nameof(IsComplete)); Notify(nameof(IsActive)); Notify(nameof(CanResume));
     }
 }
