@@ -106,7 +106,11 @@ public partial class MainWindow
             if (existing != null) existing.Activate();
             else
             {
-                var popup = new DHN.Admin.AdminWindow { Owner = this, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+                // No owner: whichever window was clicked last comes to the front. Its own taskbar button keeps it findable.
+                var popup = new DHN.Admin.AdminWindow { ShowInTaskbar = true, WindowStartupLocation = WindowStartupLocation.Manual };
+                popup.Left = Left + Math.Max(0, (ActualWidth - popup.Width) / 2); popup.Top = Top + Math.Max(0, (ActualHeight - popup.Height) / 2);
+                if (WindowState == WindowState.Maximized) popup.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+                Closed += (_, _) => { if (popup.IsLoaded) popup.Close(); };
                 popup.Closed += async (_, _) => { if (workspaceAuthenticated && workspaceClient != null && activePage is "catalog" or "votes") await ShowPageAsync(activePage); };
                 popup.Show();
             }
