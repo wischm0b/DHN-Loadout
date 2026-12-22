@@ -605,6 +605,10 @@ public partial class AdminWindow : Window
         }, true);
         Button(actions, L.T("SPIEL VERKNÜPFEN", "LINK GAME"), async (_, _) => await RenderPageAsync("games"), true);
         var update = Card(L.T("Launcher-Update verteilen", "Distribute launcher update"), L.T("Neue DHN Loadout.exe auswählen. Sie wird als Update in den Spieleordner geladen; alle Launcher installieren sie nach der nächsten Anmeldung selbst. Ältere Updates werden entfernt.", "Choose a new DHN Loadout.exe. It is uploaded to the games folder as an update and every launcher installs it after the next sign-in. Older updates are removed."));
+        var published = files.Select(file => System.Text.RegularExpressions.Regex.Match(file.Name, @"^DHN-Loadout-(\d+\.\d+\.\d+)-[0-9A-Fa-f]{64}\.exe$"))
+            .Where(match => match.Success).Select(match => Version.Parse(match.Groups[1].Value)).DefaultIfEmpty().Max();
+        update.Children.Add(Label(published == null ? L.T("Aktuell ist kein Launcher-Update veröffentlicht.", "No launcher update is published right now.")
+            : L.T($"Veröffentlicht: Version {published.ToString(3)}. Launcher mit älterer Version bieten das Update nach der Anmeldung an.", $"Published: version {published.ToString(3)}. Launchers with an older version offer the update after signing in."), 14, Accent));
         Button(update, L.T("LAUNCHER-UPDATE VERÖFFENTLICHEN", "PUBLISH LAUNCHER UPDATE"), async (_, _) =>
         {
             var dialog = new OpenFileDialog { Filter = "DHN Loadout (*.exe)|*.exe", CheckFileExists = true, Title = L.T("Neue DHN Loadout.exe auswählen", "Choose the new DHN Loadout.exe") };
@@ -614,8 +618,8 @@ public partial class AdminWindow : Window
                 var name = System.Reflection.AssemblyName.GetAssemblyName(dialog.FileName);
                 if (name.Name != "DHN.Launcher" || name.Version == null) throw new InvalidDataException(L.T("Das ist keine DHN-Loadout-EXE.", "This is not a DHN Loadout EXE."));
                 var version = new Version(name.Version.Major, name.Version.Minor, Math.Max(name.Version.Build, 0));
-                var running = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version!;
-                if (version <= new Version(running.Major, running.Minor, running.Build) && !Confirm(L.T($"Version {version.ToString(3)} ist nicht neuer als deine laufende Version. Trotzdem veröffentlichen?", $"Version {version.ToString(3)} is not newer than the version you are running. Publish anyway?"))) return;
+                // Compared with what is already published, not with the running admin: the admin usually runs exactly the version it publishes.
+                if (published != null && version <= published && !Confirm(L.T($"Version {version.ToString(3)} ist nicht neuer als das bereits veröffentlichte Update {published.ToString(3)}. Trotzdem veröffentlichen?", $"Version {version.ToString(3)} is not newer than the published update {published.ToString(3)}. Publish anyway?"))) return;
                 string hash;
                 using (var stream = File.OpenRead(dialog.FileName)) hash = Compat.ToHex(await Compat.Sha256Async(stream));
                 string folder = Path.Combine(Path.GetTempPath(), "DHN-Update-" + Guid.NewGuid().ToString("N"));

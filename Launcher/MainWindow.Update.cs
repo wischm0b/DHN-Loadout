@@ -60,7 +60,14 @@ public partial class MainWindow
             Status.Text = L.T($"DHN Loadout {newest.Version.ToString(3)} ist bereit.", $"DHN Loadout {newest.Version.ToString(3)} is ready.");
             OfferUpdate();
         }
-        catch (Exception ex) { Status.Text = L.T("Update konnte nicht geladen werden: ", "Update could not be downloaded: ") + ex.Message; }
+        catch (Exception ex)
+        {
+            // Try again at the next catalog sync and keep the problem visible instead of only flashing it in the status bar.
+            updateChecked = false;
+            UpdateAccess.Content = L.T($"Update v{newest.Version.ToString(3)} fehlgeschlagen", $"Update v{newest.Version.ToString(3)} failed");
+            UpdateAccess.ToolTip = ex.Message; UpdateAccess.Visibility = Visibility.Visible;
+            Status.Text = L.T("Update konnte nicht geladen werden: ", "Update could not be downloaded: ") + ex.Message;
+        }
     }
 
     private static Task<bool> IsValidUpdateAsync(string path, long length, string hash, Version version) => Task.Run(() =>
@@ -106,6 +113,7 @@ public partial class MainWindow
 
     private void UpdateAccess_Click(object sender, RoutedEventArgs e)
     {
+        if (readyUpdatePath == null) { Status.Text = UpdateAccess.ToolTip as string ?? ""; return; }
         if (HasRunningDownloads()) { Status.Text = L.T("Pausiere zuerst die laufenden Downloads, dann wird aktualisiert.", "Pause the running downloads first, then the update installs."); return; }
         ApplyUpdate();
     }
