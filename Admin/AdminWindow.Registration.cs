@@ -28,26 +28,52 @@ public partial class AdminWindow
         catch { registrationOptions = new(DefaultRegistrationFolder); requestStates = new(); }
         if (string.IsNullOrWhiteSpace(registrationOptions.Folder)) registrationOptions = registrationOptions with { Folder = DefaultRegistrationFolder };
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
-        timer.Tick += async (_, _) =>
-        {
-            if (!registrationOptions.Open || identity == null || client == null || busy || connecting || page == "settings") return;
-            var requests = ReadRegistrationRequests().Where(request => requestStates.TryGetValue(request.Id, out var state)
-                ? state.Status is "invited" or "row" || (registrationOptions.Automatic && state.Status == "manual")
-                : registrationOptions.Automatic).ToArray();
-            if (requests.Length == 0) return;
-            await RunAsync(async () =>
-            {
-                var previous = requests.ToDictionary(request => request.Id, request => requestStates.GetValueOrDefault(request.Id));
-                foreach (var request in requests)
-                {
-                    try { await ApproveRegistrationAsync(request); }
-                    catch (Exception ex) { Status.Text = ex.Message; }
-                }
-                if (page == "users" && requests.Any(request => !Equals(previous[request.Id], requestStates.GetValueOrDefault(request.Id)))) await LoadPageAsync("users");
-            });
-        };
+        timer.Tick += async (_, _) => await AutoApproveAsync();
         timer.Start(); Closing += (_, _) => timer.Stop();
     }
+
+    private readonly Dictionary<string, (DateTime At, int Count)> lastRetry = new();
+    private DateTime? lastAutoCheck;
+    private string lastAutoResult = "";
+
+    // Runs every 30 seconds while the admin window is open and signed in. A failed invitation is retried on its own
+    // up to three times, 15 minutes apart, instead of waiting for a click (so nobody gets a flood of invitation mails).
+    private async Task AutoApproveAsync()
+    {
+        if (!registrationOptions.Open || identity == null || client == null || busy || connecting || page == "settings") return;
+        if (!registrationOptions.Automatic) return;
+        lastAutoCheck = DateTime.Now;
+        if (!Directory.Exists(registrationOptions.Folder)) { lastAutoResult = L.T("Registrierungsordner nicht gefunden.", "Registration folder not found."); return; }
+        var now = DateTime.UtcNow;
+        bool Retry(string id) => !lastRetry.TryGetValue(id, out var last) || (last.Count < 3 && now - last.At > TimeSpan.FromMinutes(15));
+        var requests = ReadRegistrationRequests().Where(request => !requestStates.TryGetValue(request.Id, out var state)
+            || state.Status is "invited" or "row" || (state.Status is "manual" or "share-error" or "sending" && Retry(request.Id))).ToArray();
+        if (requests.Length == 0) { lastAutoResult = L.T("Keine offenen Anfragen.", "No open requests."); return; }
+        await RunAsync(async () =>
+        {
+            var previous = requests.ToDictionary(request => request.Id, request => requestStates.GetValueOrDefault(request.Id));
+            var results = new List<string>();
+            foreach (var request in requests)
+            {
+                bool retry = previous[request.Id]?.Status is "manual" or "share-error" or "sending";
+                if (retry) lastRetry[request.Id] = (now, lastRetry.TryGetValue(request.Id, out var last) ? last.Count + 1 : 1);
+                try { await ApproveRegistrationAsync(request, retryInvitation: retry); results.Add(request.Name + ": " + StateText(requestStates.GetValueOrDefault(request.Id)?.Status)); }
+                catch (Exception ex) { results.Add(request.Name + ": " + ex.Message); Status.Text = ex.Message; }
+            }
+            lastAutoResult = string.Join(" · ", results);
+            if (page == "users" && requests.Any(request => !Equals(previous[request.Id], requestStates.GetValueOrDefault(request.Id)))) await LoadPageAsync("users");
+        });
+    }
+
+    private static string StateText(string? status) => status switch
+    {
+        "approved" => L.T("Freigegeben", "Approved"), "duplicate" => L.T("E-Mail schon vergeben", "Email already used"), "rejected" => L.T("Abgelehnt", "Rejected"),
+        "invited" => L.T("Microsoft-Einladung gesendet – warte auf Annahme", "Microsoft invitation sent – waiting for acceptance"),
+        "manual" => L.T("Vorherige Einladung fehlgeschlagen – erneut freigeben", "Previous invitation failed – approve again"),
+        "share-error" or "sending" => L.T("Microsoft-Freigabe konnte nicht bestätigt werden", "Microsoft approval could not be confirmed"),
+        "row" => L.T("Platz angelegt – warte auf Microsoft-Konto", "Slot created – waiting for the Microsoft account"),
+        _ => L.T("Offen", "Open")
+    };
 
     private readonly Dictionary<string, string> requestFiles = new();
 
@@ -152,6 +178,9 @@ public partial class AdminWindow
         var open = new CheckBox { Content = L.T("Registrierung geöffnet", "Registration open"), IsChecked = registrationOptions.Open, Foreground = Accent, Margin = new Thickness(0, 10, 0, 5) };
         var auto = new CheckBox { Content = L.T("Gültige Anfragen automatisch freigeben", "Approve valid requests automatically"), IsChecked = registrationOptions.Automatic, Foreground = Accent, Margin = new Thickness(0, 0, 0, 10) };
         card.Children.Add(open); card.Children.Add(auto);
+        if (registrationOptions.Open && registrationOptions.Automatic)
+            card.Children.Add(Label(lastAutoCheck is { } checkedAt ? L.T($"Automatik zuletzt geprüft um {checkedAt:HH:mm:ss}: {lastAutoResult}", $"Last automatic check at {checkedAt:HH:mm:ss}: {lastAutoResult}")
+                : L.T("Automatik wartet auf die erste Prüfung (alle 30 Sekunden, nur solange dieses Fenster offen ist).", "Automatic approval waits for its first check (every 30 seconds, only while this window is open)."), 13, Muted));
         Button(card, L.T("REGISTRIERUNG SPEICHERN", "SAVE REGISTRATION"), async (_, _) =>
         {
             try
@@ -170,7 +199,7 @@ public partial class AdminWindow
         foreach (var request in all)
         {
             requestStates.TryGetValue(request.Id, out var state);
-            requests.Children.Add(Label(request.Name + " · " + request.Email + " · " + (state?.Status switch { "approved" => L.T("Freigegeben", "Approved"), "duplicate" => L.T("E-Mail schon vergeben", "Email already used"), "rejected" => L.T("Abgelehnt", "Rejected"), "invited" => L.T("Microsoft-Einladung gesendet – warte auf Annahme", "Microsoft invitation sent – waiting for acceptance"), "manual" => L.T("Vorherige Einladung fehlgeschlagen – erneut freigeben", "Previous invitation failed – approve again"), "share-error" or "sending" => L.T("Microsoft-Freigabe konnte nicht bestätigt werden", "Microsoft approval could not be confirmed"), _ => L.T("Offen", "Open") }), 14, Muted));
+            requests.Children.Add(Label(request.Name + " · " + request.Email + " · " + StateText(state?.Status), 14, Muted));
             if (!string.IsNullOrWhiteSpace(state?.Detail)) requests.Children.Add(Label(state!.Detail!, 13, Muted));
             var buttons = new WrapPanel(); requests.Children.Add(buttons);
             if (!request.Code.Equals(registrationOptions.Code, StringComparison.Ordinal)) requests.Children.Insert(requests.Children.Count - 1, Label(L.T("Anderer Einladungscode – wird nicht freigegeben.", "Different invite code – not approved."), 13, Muted));
