@@ -60,9 +60,15 @@
     <Border Grid.Row="1" x:Name="LoginPanel" CornerRadius="32" Background="#101425" BorderBrush="#51406F" BorderThickness="1" Padding="30" Visibility="Visible">
      <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Width="350">
       <Image Source="DHN-Logo-C-Transparent.png" Width="250" Height="200" Stretch="Uniform" Margin="0,0,0,12"/>
-      <TextBlock Text="{l:Tr De='Anmelden', En='Sign in'}" FontSize="28" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,0,0,20"/>
+      <TextBlock Text="{l:Tr De='Willkommen', En='Welcome'}" FontSize="28" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,0,0,18"/>
+      <Border x:Name="LoginNotice" Visibility="Collapsed" Background="#2A1D3F" BorderBrush="#E0457B" BorderThickness="1" CornerRadius="14" Padding="14,12" Margin="0,0,0,16"><TextBlock x:Name="LoginNoticeText" TextWrapping="Wrap" FontSize="13.5" Foreground="#EAF1F7"/></Border>
+      <TextBlock Text="{l:Tr De='Ich habe schon Zugang', En='I already have access'}" Foreground="#AFC2D2" FontSize="13" Margin="4,0,0,6"/>
       <Button x:Name="LoginAccess" Content="{l:Tr De='Mit Microsoft anmelden', En='Sign in with Microsoft'}" Click="LoginAccess_Click" FontSize="16" Padding="20,14"/>
-      <Button x:Name="RegistrationAccess" Content="{l:Tr De='Zugang anfragen', En='Request access'}" Click="AccountAction_Click" Style="{StaticResource Secondary}" FontSize="15" Padding="20,13" Margin="0,12,0,0"/>
+      <StackPanel x:Name="RegistrationAccessGroup">
+       <TextBlock Text="{l:Tr De='Ich bin neu hier', En='I am new here'}" Foreground="#AFC2D2" FontSize="13" Margin="4,20,0,6"/>
+       <Button x:Name="RegistrationAccess" Content="{l:Tr De='Zugang anfragen', En='Request access'}" Click="AccountAction_Click" Style="{StaticResource Secondary}" FontSize="15" Padding="20,13"/>
+       <TextBlock Text="{l:Tr De='Danach schickt Microsoft dir eine Einladungsmail. Erst wenn du sie angenommen hast, klappt „Mit Microsoft anmelden“.', En='Microsoft then sends you an invitation email. Sign in with Microsoft only works once you have accepted it.'}" Foreground="#8E9BB5" FontSize="12" TextWrapping="Wrap" Margin="4,8,0,0"/>
+      </StackPanel>
      </StackPanel>
     </Border>
     <Border Grid.Row="1" x:Name="WebPanel" Background="#17192D" CornerRadius="22" BorderBrush="#383052" BorderThickness="1" Visibility="Collapsed"><Grid><wv2:WebView2 x:Name="Browser" Visibility="Collapsed"/><Border x:Name="WebPlaceholder" Background="#17192D" Padding="30" Visibility="Visible"><StackPanel VerticalAlignment="Center" HorizontalAlignment="Center"><Image Source="DHN-Logo-C-Transparent.png" Width="170" Height="145"/><TextBlock x:Name="WebMessage" Text="{l:Tr De='DHN-Workspace wird geladen …', En='Loading DHN workspace …'}" FontSize="20" TextWrapping="Wrap" TextAlignment="Center" Margin="0,14,0,0" MaxWidth="520"/></StackPanel></Border></Grid></Border>

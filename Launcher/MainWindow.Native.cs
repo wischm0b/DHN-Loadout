@@ -76,7 +76,7 @@ public partial class MainWindow
         if (!online) { AdminAccess.Visibility = Visibility.Collapsed; adminIdentityTask = null; myAccountId = null; }
     }
 
-    private async void LoginAccess_Click(object sender, RoutedEventArgs e) { initialSync = false; await ShowPageAsync("catalog"); }
+    private async void LoginAccess_Click(object sender, RoutedEventArgs e) { LoginNotice.Visibility = Visibility.Collapsed; initialSync = false; await ShowPageAsync("catalog"); }
     private async void AccountAction_Click(object sender, RoutedEventArgs e)
     {
         if (workspaceAuthenticated) Logout_Click(sender, e);

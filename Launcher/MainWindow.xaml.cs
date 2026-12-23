@@ -240,7 +240,27 @@ public partial class MainWindow : Window
         Browser.Visibility = Visibility.Collapsed;
         LoginBack.Visibility = Visibility.Collapsed;
         LoginPanel.Visibility = Visibility.Visible;
-        RegistrationAccess.Visibility = string.IsNullOrWhiteSpace(configuration.RegistrationUrl) ? Visibility.Collapsed : Visibility.Visible;
+        RegistrationAccessGroup.Visibility = string.IsNullOrWhiteSpace(configuration.RegistrationUrl) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    // Microsoft answers a sign-in with an account that is not (yet) a guest with AADSTS50020 and a technical page.
+    // Replace that with a short explanation on the start screen.
+    private async Task CheckSignInRejectedAsync()
+    {
+        try
+        {
+            if (Browser.CoreWebView2 == null || !TrustedNavigation.TryHttps(Browser.CoreWebView2.Source, out var source) ||
+                !(source.IdnHost.EndsWith("login.microsoftonline.com", StringComparison.OrdinalIgnoreCase) || source.IdnHost.EndsWith("login.live.com", StringComparison.OrdinalIgnoreCase))) return;
+            string text = System.Text.Json.JsonSerializer.Deserialize<string>(await Browser.CoreWebView2.ExecuteScriptAsync("document.body ? document.body.innerText.slice(0, 6000) : ''")) ?? "";
+            if (!System.Text.RegularExpressions.Regex.IsMatch(text, @"AADSTS(50020|90072|50034|500200)")) return;
+            ShowLoginGate();
+            Browser.CoreWebView2.Navigate("about:blank");
+            LoginNoticeText.Text = L.T("Dein Microsoft-Konto hat noch keinen Zugang zu DHN.\n\n• Noch nicht angefragt? Klick unten auf „Zugang anfragen“.\n• Schon angefragt? Dann kommt eine Einladungsmail von Microsoft. Nimm sie an und melde dich erst danach hier an. Achte darauf, dasselbe Konto zu verwenden.",
+                "Your Microsoft account does not have access to DHN yet.\n\n• Not requested yet? Click “Request access” below.\n• Already requested? Microsoft sends you an invitation email. Accept it, then sign in here, using the same account.");
+            LoginNotice.Visibility = Visibility.Visible;
+            Status.Text = L.T("Dieses Microsoft-Konto ist noch nicht freigegeben.", "This Microsoft account has not been approved yet.");
+        }
+        catch { }
     }
 
     private void ReturnToLogin_Click(object sender, RoutedEventArgs e)
@@ -308,7 +328,11 @@ public partial class MainWindow : Window
             else Status.Text = L.T("Das externe Fenster wurde blockiert. Nutze bei Bedarf den Systembrowser.", "The external window was blocked. Use your normal browser if needed.");
         };
         core.PermissionRequested += (_, args) => args.State = CoreWebView2PermissionState.Deny;
-        core.NavigationCompleted += async (_, args) => await NativeNavigationCompletedAsync(args);
+        core.NavigationCompleted += async (_, args) =>
+        {
+            _ = Task.Delay(1500).ContinueWith(_ => CheckSignInRejectedAsync(), TaskScheduler.FromCurrentSynchronizationContext());
+            await CheckSignInRejectedAsync(); await NativeNavigationCompletedAsync(args);
+        };
         core.DownloadStarting += (_, args) =>
         {
             if (!trustedNavigation.AllowsDownload(args.DownloadOperation.Uri))
