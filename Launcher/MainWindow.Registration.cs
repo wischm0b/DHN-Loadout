@@ -29,11 +29,24 @@ public partial class MainWindow
             try
             {
                 var request = new RegistrationRequest(Guid.NewGuid().ToString("N"), name.Text.Trim(), email.Text.Trim(), code.Text.Trim()).Validate();
-                registrationSending = true; button.IsEnabled = false;
+                registrationSending = true; button.IsEnabled = false; lastRegistrationRequest = request;
                 Status.Text = L.T("Registrierungsanfrage wird übertragen …", "Sending registration request …");
                 await UploadRegistrationAsync(card, request);
                 Status.Text = L.T("Anfrage erfolgreich übertragen. Warte auf die Freigabe durch den Administrator.", "Request sent. Wait for the admin to approve it.");
                 code.Clear();
+            }
+            catch (IOException ex) when (lastRegistrationRequest != null)
+            {
+                // Fallback: the request as a file on the desktop. The admin puts it into the registration folder and
+                // approves it there as usual. It contains only name, email, invite code and a random id.
+                string fallback = "";
+                try
+                {
+                    fallback = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "DHN-Anfrage-" + lastRegistrationRequest.Id + ".json");
+                    File.WriteAllText(fallback, JsonSerializer.Serialize(lastRegistrationRequest, WorkspaceConfiguration.Json));
+                }
+                catch { fallback = ""; }
+                Status.Text = ex.Message + (fallback.Length == 0 ? "" : L.T($" Die Anfrage liegt jetzt als Datei „{Path.GetFileName(fallback)}“ auf deinem Desktop: schick sie dem Administrator.", $" The request is now saved as “{Path.GetFileName(fallback)}” on your desktop: send it to the admin."));
             }
             catch (Exception ex) { Status.Text = ex.Message; }
             finally { registrationSending = false; button.IsEnabled = true; }
@@ -47,6 +60,8 @@ public partial class MainWindow
             await ShowPageAsync("catalog");
         }; card.Children.Add(login);
     }
+
+    private RegistrationRequest? lastRegistrationRequest;
 
     private async Task UploadRegistrationAsync(Panel card, RegistrationRequest request)
     {
@@ -139,6 +154,20 @@ public partial class MainWindow
                 if (result?.StartsWith("problem:", StringComparison.Ordinal) == true) hint = result.Substring(8);
                 await Task.Delay(TimeSpan.FromMilliseconds(800));
             }
+            // Diagnosis for the admin: what the form looked like at the end (labels and visible text, no address or token).
+            try
+            {
+                string snapshot = JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync("""
+                    (() => {
+                      const label = e => (e.getAttribute('aria-label') || e.innerText || e.value || e.placeholder || e.name || '').trim().slice(0, 80);
+                      return ['INPUTS: ' + Array.from(document.querySelectorAll('input')).map(e => e.type + ':' + label(e) + (e.disabled ? '(disabled)' : '')).join(' | '),
+                              'BUTTONS: ' + Array.from(document.querySelectorAll('button, [role=button], input[type=submit]')).map(e => label(e) + (e.disabled || e.getAttribute('aria-disabled') === 'true' ? '(disabled)' : '')).join(' | '),
+                              'TEXT:', (document.body?.innerText || '').slice(0, 4000)].join('\n');
+                    })()
+                    """)) ?? "";
+                File.WriteAllText(Path.Combine(settingsDirectory, "registration-log.txt"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} v{AppVersion.Text} fileSelected={fileSelected} submitted={submitted}\n{snapshot}");
+            }
+            catch { }
             throw new IOException(submitted ? L.T("OneDrive hat den Upload nicht bestätigt. Vielleicht ist die Anfrage trotzdem angekommen; frag beim Administrator nach. Ein erneuter Versuch schadet nicht.", "OneDrive did not confirm the upload. The request may still have arrived; check with the admin. Trying again does no harm.") + (hint.Length == 0 ? "" : " (OneDrive: " + hint + ")") : L.T("OneDrive konnte die Anfrage nicht automatisch übertragen. Der Dateianforderungslink oder die Uploadseite muss überprüft werden.", "OneDrive could not send the request automatically. The file request link or upload page needs checking."));
         }
         finally { card.Children.Remove(uploadView); }

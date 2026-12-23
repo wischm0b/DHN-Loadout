@@ -664,7 +664,10 @@ public partial class AdminWindow : Window
         });
         foreach (var row in participants)
         {
-            var line = Label(row.Item.Title + "  ·  " + (row.Voters.Count == 0 ? L.T("Kein Gast zugewiesen", "No guest assigned") : string.Join(", ", row.Voters.Select(voter => voter.Email))), 14, row.Voters.Count == 0 ? Muted : Accent);
+            string state = row.Voters.Count != 0 ? string.Join(", ", row.Voters.Select(voter => voter.Email))
+                : PendingInvites.TryGetValue(row.Item.Id, out var invite) ? L.T($"Einladung an {invite.Email} am {invite.InvitedUtc.ToLocalTime():dd.MM. HH:mm} gesendet – wartet auf Annahme, danach automatische Zuweisung", $"Invitation sent to {invite.Email} on {invite.InvitedUtc.ToLocalTime():dd.MM. HH:mm} – waiting for acceptance, then assigned automatically")
+                : L.T("Kein Gast zugewiesen", "No guest assigned");
+            var line = Label(row.Item.Title + "  ·  " + state, 14, row.Voters.Count == 0 ? Muted : Accent);
             overview.Children.Add(line);
         }
         var editor = Card(L.T("Zugriff verwalten", "Manage access"), L.T("Ein Gast erhält Leserechte auf Katalog und Dateien sowie Zugang zu Abstimmung, Chat, Vorschlägen und Installationsübersicht.", "A guest gets read access to catalog and files, plus voting, chat, suggestions and the install overview."));
@@ -675,7 +678,7 @@ public partial class AdminWindow : Window
         {
             if (rowSelect.SelectedItem is not SharePointItem item) return;
             name.Text = item.Title;
-            email.Text = participants.First(entry => entry.Item.Id == item.Id).Voters.FirstOrDefault()?.Email ?? "";
+            email.Text = participants.First(entry => entry.Item.Id == item.Id).Voters.FirstOrDefault()?.Email ?? (PendingInvites.TryGetValue(item.Id, out var pending) ? pending.Email : "");
         };
         WrapPanel Section(string caption)
         {
@@ -685,7 +688,15 @@ public partial class AdminWindow : Window
         var places = Section(L.T("TEILNEHMERPLATZ", "PARTICIPANT SLOT"));
         Button(places, L.T("HINZUFÜGEN", "ADD"), async (_, _) => await RunAsync(async () =>
         {
-            await client!.CreateParticipantAsync(list, name.Text); await LoadPageAsync("users");
+            var created = await client!.CreateParticipantAsync(list, name.Text);
+            // With an email address filled in, the invitation goes out right away and the slot is assigned once it is accepted.
+            string address = email.Text.Trim();
+            if (address.Length != 0 && Confirm(L.T($"Gleich die Microsoft-Einladung an {address} senden? Nach der Annahme wird der Platz automatisch zugewiesen.", $"Send the Microsoft invitation to {address} right away? The slot is assigned automatically once it is accepted.")))
+            {
+                await client.InviteGuestAsync(config, address);
+                SetPendingInvite(created.Id, new PendingInvite(address, DateTime.UtcNow));
+            }
+            await LoadPageAsync("users");
         }));
         Button(places, L.T("NAMEN SPEICHERN", "SAVE NAME"), async (_, _) => await RunAsync(async () =>
         {
@@ -705,8 +716,16 @@ public partial class AdminWindow : Window
         var access = Section(L.T("MICROSOFT-ZUGANG  ·  1. einladen, 2. nach Annahme zuweisen", "MICROSOFT ACCESS  ·  1. invite, 2. assign once accepted"));
         Button(access, L.T("1 · EINLADUNG SENDEN", "1 · SEND INVITATION"), async (_, _) =>
         {
-            if (!Confirm(L.T($"Microsoft-Einladung für den privaten DHN-Spieleordner an {email.Text.Trim()} senden?", $"Send a Microsoft invitation for the private DHN games folder to {email.Text.Trim()}?"))) return;
-            await RunAsync(async () => { await client!.InviteGuestAsync(config, email.Text.Trim()); Status.Text = L.T("Einladung gesendet. Nach Annahme der Einladung den Teilnehmerplatz zuweisen.", "Invitation sent. Assign the participant slot once it has been accepted."); });
+            if (rowSelect.SelectedItem is not SharePointItem target) { Status.Text = L.T("Zuerst den Teilnehmerplatz auswählen, für den die Einladung gilt.", "First choose the participant slot the invitation is for."); return; }
+            string address = email.Text.Trim();
+            if (!Confirm(L.T($"Microsoft-Einladung für den privaten DHN-Spieleordner an {address} senden (Platz „{target.Title}“)?", $"Send a Microsoft invitation for the private DHN games folder to {address} (slot “{target.Title}”)?"))) return;
+            await RunAsync(async () =>
+            {
+                await client!.InviteGuestAsync(config, address);
+                SetPendingInvite(target.Id, new PendingInvite(address, DateTime.UtcNow));
+                await LoadPageAsync("users");
+                Status.Text = L.T("Einladung gesendet. Sobald sie angenommen ist, wird der Platz automatisch zugewiesen (solange der Admin offen ist).", "Invitation sent. Once it is accepted, the slot is assigned automatically (while the admin is open).");
+            });
         });
         Button(access, L.T("2 · ZUGRIFF ZUWEISEN", "2 · ASSIGN ACCESS"), async (_, _) =>
         {
@@ -714,7 +733,7 @@ public partial class AdminWindow : Window
             await RunAsync(async () =>
             {
                 var guest = await client!.FindGuestAsync(config.VotesUrl, email.Text.Trim());
-                await client.AssignGuestAsync(config, list, row, guest); await LoadPageAsync("users");
+                await client.AssignGuestAsync(config, list, row, guest); SetPendingInvite(row.Id, null); await LoadPageAsync("users");
             });
         });
         Button(access, L.T("ZUGRIFF ENTZIEHEN", "REVOKE ACCESS"), async (_, _) =>

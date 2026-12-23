@@ -28,8 +28,54 @@ public partial class AdminWindow
         catch { registrationOptions = new(DefaultRegistrationFolder); requestStates = new(); }
         if (string.IsNullOrWhiteSpace(registrationOptions.Folder)) registrationOptions = registrationOptions with { Folder = DefaultRegistrationFolder };
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
-        timer.Tick += async (_, _) => await AutoApproveAsync();
+        timer.Tick += async (_, _) => { await AssignAcceptedInvitesAsync(); await AutoApproveAsync(); };
         timer.Start(); Closing += (_, _) => timer.Stop();
+    }
+
+    // Invitations sent by hand from Users, per participant slot. Once Microsoft knows the guest (invitation accepted),
+    // the slot is assigned automatically, so step 2 needs no click.
+    private sealed record PendingInvite(string Email, DateTime InvitedUtc);
+    private Dictionary<int, PendingInvite>? pendingInvites;
+    private string PendingInvitesPath => Path.Combine(root, "admin-invitations.json");
+    private Dictionary<int, PendingInvite> PendingInvites
+    {
+        get
+        {
+            if (pendingInvites != null) return pendingInvites;
+            try { pendingInvites = File.Exists(PendingInvitesPath) ? JsonSerializer.Deserialize<Dictionary<int, PendingInvite>>(File.ReadAllText(PendingInvitesPath), WorkspaceConfiguration.Json) ?? new() : new(); }
+            catch { pendingInvites = new(); }
+            return pendingInvites;
+        }
+    }
+    private void SetPendingInvite(int rowId, PendingInvite? invite)
+    {
+        if (invite == null) PendingInvites.Remove(rowId); else PendingInvites[rowId] = invite;
+        WriteLocalJson(PendingInvitesPath, PendingInvites);
+    }
+
+    private async Task AssignAcceptedInvitesAsync()
+    {
+        if (PendingInvites.Count == 0 || identity == null || client == null || busy || connecting) return;
+        await RunAsync(async () =>
+        {
+            var roster = await client.ReadListAsync(config.VotesUrl);
+            var participants = await client.ReadParticipantsAsync(roster);
+            bool changed = false;
+            foreach (var pair in PendingInvites.ToArray())
+            {
+                int rowId = pair.Key; var invite = pair.Value;
+                var slot = participants.SingleOrDefault(entry => entry.Item.Id == rowId);
+                if (slot == null) { SetPendingInvite(rowId, null); changed = true; continue; }
+                if (slot.Voters.Any(voter => voter.Email.Equals(invite.Email, StringComparison.OrdinalIgnoreCase))) { SetPendingInvite(rowId, null); changed = true; continue; }
+                WorkspaceGuest guest;
+                try { guest = await client.FindGuestAsync(config.VotesUrl, invite.Email); }
+                catch (GuestNotFoundException) { continue; }
+                await client.AssignGuestAsync(config, roster, slot.Item, guest);
+                SetPendingInvite(rowId, null); changed = true;
+                Status.Text = L.T($"{slot.Item.Title} hat die Einladung angenommen und ist jetzt freigegeben.", $"{slot.Item.Title} accepted the invitation and now has access.");
+            }
+            if (changed && page == "users") await LoadPageAsync("users");
+        });
     }
 
     private readonly Dictionary<string, (DateTime At, int Count)> lastRetry = new();
