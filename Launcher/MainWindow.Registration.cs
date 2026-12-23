@@ -120,9 +120,14 @@ public partial class MainWindow
                       const fieldLabel = input => [input.getAttribute('aria-label'), input.placeholder, input.name, input.id,
                         ...(Array.from(input.labels || []).map(label => label.textContent)),
                         ...(input.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => document.getElementById(id)?.textContent)].filter(Boolean).join(' ');
-                      for (const input of document.querySelectorAll('input:not([type=file]):not([type=hidden])')) {
+                      const fields = Array.from(document.querySelectorAll('input:not([type=file]):not([type=hidden]):not([type=checkbox]):not([type=radio])')).filter(input => input.offsetParent !== null);
+                      // Without a readable label the form's order applies: first name, then last name.
+                      const byLabel = fields.some(input => /first.?name|given.?name|vorname|last.?name|surname|nachname/i.test(fieldLabel(input)));
+                      for (const [index, input] of fields.entries()) {
                         const label = fieldLabel(input);
-                        const value = /first.?name|given.?name|vorname/i.test(label) ? request.firstName : /last.?name|surname|nachname|familienname/i.test(label) ? request.lastName : '';
+                        const value = byLabel
+                          ? (/first.?name|given.?name|vorname/i.test(label) ? request.firstName : /last.?name|surname|nachname|familienname/i.test(label) ? request.lastName : '')
+                          : (index === 0 ? request.firstName : index === 1 ? request.lastName : '');
                         if (!value || input.value.length !== 0 || input.disabled || input.readOnly || document.activeElement === input) continue;
                         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
                         input.dispatchEvent(new Event('input', {bubbles:true}));
