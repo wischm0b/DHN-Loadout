@@ -80,7 +80,9 @@ public partial class MainWindow
             string lastName = nameParts.Length > 1 ? string.Join(" ", nameParts.Skip(1)) : firstName;
             bool fileSelected = false, submitted = false;
             string name = "DHN-Anfrage-" + request.Id + ".json";
+            // 75 seconds to fill in the form; after the click on "Upload" another two minutes for slow connections.
             var until = DateTime.UtcNow.AddSeconds(75);
+            string hint = "";
             while (DateTime.UtcNow < until)
             {
                 if (!Allowed(core.Source)) throw new IOException(L.T("Der Dateieingang hat auf eine unerwartete Adresse weitergeleitet.", "The file request page redirected to an unexpected address."));
@@ -89,8 +91,14 @@ public partial class MainWindow
                     (request => {
                       if (location.origin !== request.origin) return 'waiting';
                       const text = document.body?.innerText || '';
-                      const success = /^(?:your files (?:have been|were) uploaded(?: successfully)?|files? (?:successfully uploaded|uploaded successfully)|upload (?:complete|successful)|(?:alle )?datei(?:en)? (?:wurde[n]? |sind )?erfolgreich hochgeladen|hochladen (?:abgeschlossen|erfolgreich)|erfolgreich hochgeladen)[.!]?$/i;
-                      if (request.fileSelected && text.split(/\r?\n/).some(line => success.test(line.trim()))) return 'success';
+                      // Microsoft words the confirmation differently by language and version, so match the gist, not one exact sentence.
+                      const success = /(?:(?:have been|were|was|successfully)\s+uploaded|uploaded\s+successfully|upload\s+(?:complete|successful|finished)|(?:wurde|wurden|sind|ist|erfolgreich)\s+hochgeladen|hochladen\s+(?:abgeschlossen|erfolgreich)|hochgeladen\s*[.!]?$)/i;
+                      const lines = text.split(/\r?\n/).map(line => line.trim()).filter(line => line.length > 0 && line.length < 160);
+                      if (request.submitted && lines.some(line => success.test(line))) return 'success';
+                      if (request.submitted) {
+                        const problem = lines.find(line => /fehler|error|erforderlich|required|nicht m(?:ö|oe)glich|failed|fehlgeschlagen|try again|erneut/i.test(line));
+                        if (problem) return 'problem:' + problem;
+                      }
                       const fieldLabel = input => [input.getAttribute('aria-label'), input.placeholder, input.name, input.id,
                         ...(Array.from(input.labels || []).map(label => label.textContent)),
                         ...(input.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => document.getElementById(id)?.textContent)].filter(Boolean).join(' ');
@@ -127,10 +135,11 @@ public partial class MainWindow
                 string? result = JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync(script));
                 if (result == "success") return;
                 if (result == "file-selected") fileSelected = true;
-                if (result == "submitted") submitted = true;
+                if (result == "submitted" && !submitted) { submitted = true; until = DateTime.UtcNow.AddSeconds(120); }
+                if (result?.StartsWith("problem:", StringComparison.Ordinal) == true) hint = result.Substring(8);
                 await Task.Delay(TimeSpan.FromMilliseconds(800));
             }
-            throw new IOException(submitted ? L.T("OneDrive hat den Upload noch nicht bestätigt. Bitte frag beim Administrator nach, bevor du es erneut versuchst.", "OneDrive has not confirmed the upload yet. Ask the admin before you try again.") : L.T("OneDrive konnte die Anfrage nicht automatisch übertragen. Der Dateianforderungslink oder die Uploadseite muss überprüft werden.", "OneDrive could not send the request automatically. The file request link or upload page needs checking."));
+            throw new IOException(submitted ? L.T("OneDrive hat den Upload nicht bestätigt. Vielleicht ist die Anfrage trotzdem angekommen; frag beim Administrator nach. Ein erneuter Versuch schadet nicht.", "OneDrive did not confirm the upload. The request may still have arrived; check with the admin. Trying again does no harm.") + (hint.Length == 0 ? "" : " (OneDrive: " + hint + ")") : L.T("OneDrive konnte die Anfrage nicht automatisch übertragen. Der Dateianforderungslink oder die Uploadseite muss überprüft werden.", "OneDrive could not send the request automatically. The file request link or upload page needs checking."));
         }
         finally { card.Children.Remove(uploadView); }
     }
