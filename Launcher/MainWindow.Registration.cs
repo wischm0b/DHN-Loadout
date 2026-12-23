@@ -31,7 +31,7 @@ public partial class MainWindow
             {
                 var request = new RegistrationRequest(Guid.NewGuid().ToString("N"), name.Text.Trim(), email.Text.Trim(), code.Text.Trim()).Validate();
                 registrationSending = true; button.IsEnabled = false; lastRegistrationRequest = request;
-                Status.Text = L.T("OneDrive-Formular wird geöffnet …", "Opening the OneDrive form …");
+                Status.Text = L.T("Anfrage wird an OneDrive übertragen …", "Sending the request to OneDrive …");
                 await UploadRegistrationAsync(card, request);
                 Status.Text = L.T("OneDrive hat die Anfrage bestätigt. Als Nächstes kommt eine Einladungsmail von Microsoft: annehmen, dann hier anmelden.", "OneDrive confirmed the request. Next you get an invitation email from Microsoft: accept it, then sign in here.");
                 code.Clear();
@@ -66,8 +66,8 @@ public partial class MainWindow
         SaveRequestCopy(request);
         // Own window: a WebView2 inside the scrolling page would draw over the rest of the launcher.
         var hint = new Border { Background = new SolidColorBrush(Color.FromRgb(0x2A, 0x1D, 0x3F)), BorderBrush = Accent, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14), Padding = new Thickness(14, 10, 14, 10), Margin = new Thickness(14, 14, 14, 10),
-            Child = Label(L.T("Letzter Schritt: Unten im OneDrive-Formular ist deine Anfrage-Datei schon ausgewählt. Trag Vor- und Nachname ein, falls leer, klick auf „Hochladen“ und warte, bis OneDrive den Upload bestätigt.",
-                "Last step: your request file is already selected in the OneDrive form below. Fill in first and last name if empty, click “Upload” and wait until OneDrive confirms it."), 14, null, true) };
+            Child = Label(L.T("Letzter Schritt: Unten im OneDrive-Formular ist deine Anfrage-Datei schon ausgewählt. Trag Vor- und Nachname ein, falls leer, klick auf „Hochladen“ und warte, bis OneDrive den Upload bestätigt. Zeigt OneDrive schon eine Bestätigung, ist alles erledigt und du kannst das Fenster schließen.",
+                "Last step: your request file is already selected in the OneDrive form below. Fill in first and last name if empty, click “Upload” and wait until OneDrive confirms it. If OneDrive already shows a confirmation, you are done and can close this window."), 14, null, true) };
         // A separate browser profile keeps the anonymous upload apart from the Microsoft login session.
         var uploadView = new WebView2();
         var cancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -76,7 +76,14 @@ public partial class MainWindow
         var window = new Window { Owner = this, Title = L.T("DHN – Zugang anfragen", "DHN – Request access"), Width = 920, Height = 760, WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = layout, Icon = Icon, ShowInTaskbar = false };
         bool closing = false;
         window.Closed += (_, _) => { if (!closing) cancelled.TrySetResult(true); };
+        // First try in the background: the window starts off-screen and only comes into view if OneDrive does not confirm.
+        window.WindowStartupLocation = WindowStartupLocation.Manual; window.Left = -20000; window.Top = -20000; window.ShowActivated = false;
         window.Show();
+        void Reveal()
+        {
+            window.Left = Left + Math.Max(0, (ActualWidth - window.Width) / 2); window.Top = Top + Math.Max(0, (ActualHeight - window.Height) / 2);
+            window.ShowActivated = true; window.Activate();
+        }
         string log = "";
         try
         {
@@ -102,14 +109,13 @@ public partial class MainWindow
             string firstName = nameParts[0];
             string lastName = nameParts.Length > 1 ? string.Join(" ", nameParts.Skip(1)) : firstName;
             string fileName = "DHN-Anfrage-" + request.Id + ".json";
-            bool fileSelected = false;
-            uploadView.Focus();
-            var until = DateTime.UtcNow.AddMinutes(10);
-            while (DateTime.UtcNow < until)
+            bool fileSelected = false, submitted = false, visible = false;
+            var until = DateTime.UtcNow.AddSeconds(60);
+            while (!visible || DateTime.UtcNow < until)
             {
                 if (cancelled.Task.IsCompleted) throw new OperationCanceledException();
                 if (!Allowed(core.Source)) throw new IOException(L.T("Der Dateieingang hat auf eine unerwartete Adresse weitergeleitet.", "The file request page redirected to an unexpected address."));
-                string payload = JsonSerializer.Serialize(new { origin = target.GetLeftPart(UriPartial.Authority), name = fileName, contents = JsonSerializer.Serialize(request, WorkspaceConfiguration.Json), firstName, lastName, fileSelected });
+                string payload = JsonSerializer.Serialize(new { origin = target.GetLeftPart(UriPartial.Authority), name = fileName, contents = JsonSerializer.Serialize(request, WorkspaceConfiguration.Json), firstName, lastName, fileSelected, autoSubmit = fileSelected && !submitted && !visible });
                 string script = """
                     (request => {
                       if (location.origin !== request.origin) return 'waiting';
@@ -143,12 +149,30 @@ public partial class MainWindow
                         input.dispatchEvent(new Event('change', {bubbles:true}));
                         return 'file-selected';
                       }
+                      // Background attempt: click "Upload" once, only when every visible field has a value.
+                      if (request.autoSubmit && fields.every(input => input.value.trim().length !== 0)) {
+                        const button = Array.from(document.querySelectorAll('button, input[type=submit], [role=button]')).find(element => {
+                          const label = (element.getAttribute('aria-label') || element.innerText || element.value || '').trim();
+                          return !element.disabled && element.getAttribute('aria-disabled') !== 'true' && /^(?:upload(?:\s+(?:\d+\s+)?files?)?|(?:\d+\s+)?datei(?:en)? hochladen|hochladen)$/i.test(label);
+                        });
+                        if (button) { button.click(); return 'submitted'; }
+                      }
                       return 'waiting';
                     })
                     """ + "(" + payload + ")";
                 string? result = JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync(script));
                 if (result == "success") { log = "success"; return; }
                 if (result == "file-selected") fileSelected = true;
+                if (result == "submitted") { submitted = true; until = DateTime.UtcNow.AddSeconds(45); }
+                // No confirmation in the background: show the form. After a click it shows OneDrive's current state, so the
+                // participant sees whether the upload went through and nothing is sent twice by the launcher.
+                if (!visible && DateTime.UtcNow >= until)
+                {
+                    visible = true; log = submitted ? "revealed-after-submit" : "revealed";
+                    Reveal(); uploadView.Focus();
+                    Status.Text = L.T("Bitte schließ die Anfrage im OneDrive-Fenster selbst ab.", "Please finish the request in the OneDrive window.");
+                    until = DateTime.UtcNow.AddMinutes(10);
+                }
                 await Task.WhenAny(Task.Delay(TimeSpan.FromMilliseconds(700)), cancelled.Task);
             }
             log = "timeout";
@@ -171,7 +195,7 @@ public partial class MainWindow
             }
             catch { }
             closing = true;
-            if (log == "success") await Task.Delay(1500); // let the participant see Microsoft's confirmation
+            if (log == "success" && window.Left > -10000) await Task.Delay(1500); // let the participant see Microsoft's confirmation
             window.Close();
         }
     }
