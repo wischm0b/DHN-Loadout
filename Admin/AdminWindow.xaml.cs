@@ -225,10 +225,15 @@ public partial class AdminWindow : Window
                     foreach (var slot in participants)
                         foreach (var voter in slot.Voters) await source.SetNameAsync(workspace, voter.Id, slot.Item.Title, names);
                     // Names of people without a slot (removed or test accounts) disappear from the crew list.
+                    // Only with a complete picture: the owner (no slot of their own) always stays, and with no assigned
+                    // guest at all nothing is removed, in case the slots could not be read properly.
                     var members = new HashSet<int>(participants.SelectMany(slot => slot.Voters).Select(voter => voter.Id));
-                    if (identity != null) members.Add(identity.Id);
-                    foreach (int gone in names.Keys.Where(id => !members.Contains(id)).ToArray())
-                        await source.SetNameAsync(workspace, gone, SharePointClient.RemovedName, names);
+                    if (identity != null && members.Count != 0)
+                    {
+                        members.Add(identity.Id);
+                        foreach (int gone in names.Keys.Where(id => !members.Contains(id)).ToArray())
+                            await source.SetNameAsync(workspace, gone, SharePointClient.RemovedName, names);
+                    }
                     names = await source.ReadNamesAsync(workspace);
                 }
                 catch (Exception ex) { Status.Text = ex.Message; }
