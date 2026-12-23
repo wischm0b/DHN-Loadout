@@ -147,6 +147,7 @@ public partial class MainWindow
                 try { SaveCatalogCache(); } catch { }
                 UpdateAccountControls(true); initialSync = false;
                 StartPresence();
+                ConfirmFirstAccess();
                 // Only after UpdateAccountControls: the update check needs workspaceAuthenticated, which is set there.
                 // Called earlier, the first sync of every session skipped the check.
                 _ = CheckForUpdateAsync(files);
@@ -193,6 +194,15 @@ public partial class MainWindow
         {
             if (version != nativeVersion) return;
             initialSync = false;
+            if (!workspaceAuthenticated && ex is UnauthorizedAccessException && ex.Message.Contains("HTTP 403", StringComparison.Ordinal))
+            {
+                // Signed in with Microsoft and the invitation accepted, but no DHN slot assigned yet.
+                ShowLoginGate();
+                ShowLoginNotice(L.T("Du bist bei Microsoft angemeldet und hast die Einladung angenommen. Der Admin muss dir jetzt noch deinen DHN-Platz zuweisen; das passiert meist automatisch innerhalb weniger Minuten. Versuch die Anmeldung danach noch einmal.",
+                    "You are signed in with Microsoft and accepted the invitation. The admin still needs to assign your DHN slot; this usually happens automatically within a few minutes. Then try signing in again."), false);
+                Status.Text = L.T("Zugang noch nicht zugewiesen.", "Access not assigned yet.");
+                return;
+            }
             if (!workspaceAuthenticated || (ex is UnauthorizedAccessException && ex.Message.Contains("HTTP 401", StringComparison.Ordinal)))
             { ShowLoginGate(); Status.Text = ex.Message; return; }
             if (page == "catalog" && cachedCatalog != null) { RefreshCatalogFromCache(); WebPanel.Visibility = Visibility.Collapsed; NativePanel.Visibility = Visibility.Visible; }

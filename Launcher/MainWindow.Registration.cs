@@ -35,6 +35,8 @@ public partial class MainWindow
                 await UploadRegistrationAsync(card, request);
                 Status.Text = L.T("OneDrive hat die Anfrage bestätigt. Als Nächstes kommt eine Einladungsmail von Microsoft: annehmen, dann hier anmelden.", "OneDrive confirmed the request. Next you get an invitation email from Microsoft: accept it, then sign in here.");
                 code.Clear();
+                RememberPendingRegistration(request);
+                ShowLoginGate();
             }
             catch (OperationCanceledException) { Status.Text = L.T("Formular geschlossen. Hat OneDrive den Upload bestätigt, ist alles gut. Sonst schick dem Administrator die Anfrage-Datei von deinem Desktop.", "Form closed. If OneDrive confirmed the upload, you are done. Otherwise send the admin the request file from your desktop."); }
             catch (IOException ex) when (lastRegistrationRequest != null)
@@ -55,6 +57,44 @@ public partial class MainWindow
     }
 
     private RegistrationRequest? lastRegistrationRequest;
+
+    // Remembers a sent request (name, email, time) so the start screen can show the next step until the first sign-in.
+    private sealed record PendingRegistration(string Name, string Email, DateTime SentUtc);
+    private string PendingRegistrationPath => Path.Combine(settingsDirectory, "registration-pending.json");
+
+    private void RememberPendingRegistration(RegistrationRequest request)
+    {
+        try { Directory.CreateDirectory(settingsDirectory); File.WriteAllText(PendingRegistrationPath, JsonSerializer.Serialize(new PendingRegistration(request.Name, request.Email, DateTime.UtcNow), WorkspaceConfiguration.Json)); } catch { }
+    }
+
+    private PendingRegistration? ReadPendingRegistration()
+    {
+        try { return File.Exists(PendingRegistrationPath) ? JsonSerializer.Deserialize<PendingRegistration>(File.ReadAllText(PendingRegistrationPath), WorkspaceConfiguration.Json) : null; }
+        catch { return null; }
+    }
+
+    private void ShowLoginNotice(string text, bool warning)
+    {
+        LoginNoticeText.Text = text;
+        LoginNotice.BorderBrush = warning ? new SolidColorBrush(Color.FromRgb(0xE0, 0x45, 0x7B)) : new SolidColorBrush(Color.FromRgb(0x5B, 0x8D, 0xEF));
+        LoginNotice.Visibility = Visibility.Visible;
+    }
+
+    private void ShowPendingRegistrationNotice()
+    {
+        if (ReadPendingRegistration() is not { } pending) { LoginNotice.Visibility = Visibility.Collapsed; return; }
+        ShowLoginNotice(L.T($"Deine Anfrage vom {pending.SentUtc.ToLocalTime():dd.MM. HH:mm} ist angekommen.\n\nNächster Schritt: Sobald der Admin dich freigibt, kommt eine Einladungsmail von Microsoft an {pending.Email}. Nimm sie an und melde dich danach hier mit genau dieser Adresse an.",
+            $"Your request from {pending.SentUtc.ToLocalTime():dd.MM. HH:mm} has arrived.\n\nNext step: once the admin approves you, Microsoft sends an invitation email to {pending.Email}. Accept it, then sign in here with exactly that address."), false);
+    }
+
+    // First successful sign-in after a request: confirm once that access is now active.
+    private void ConfirmFirstAccess()
+    {
+        if (ReadPendingRegistration() is not { } pending) return;
+        try { File.Delete(PendingRegistrationPath); } catch { }
+        LoginNotice.Visibility = Visibility.Collapsed;
+        MessageBox.Show(L.T($"Willkommen bei DHN, {pending.Name}! Dein Zugang ist freigeschaltet.", $"Welcome to DHN, {pending.Name}! Your access is now active."), "DHN Loadout", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
 
     // The OneDrive file request form is shown visibly. The launcher only prepares it (request file selected,
     // name filled in); the participant clicks "Upload" themselves and sees Microsoft's own confirmation.

@@ -325,7 +325,7 @@ internal sealed partial class SharePointClient
         {
             url = folderUrl, peoplePickerInput = peoplePicker, roleValue = "role:" + ReadRoleId.ToString(CultureInfo.InvariantCulture),
             groupId = 0, propagateAcl = false, sendEmail = true, includeAnonymousLinkInEmail = false,
-            emailSubject = L.T("Einladung zu DHN Loadout", "Invitation to DHN Loadout"), emailBody = L.T("Bitte melde dich mit der eingeladenen E-Mail-Adresse an, um auf DHN Loadout zuzugreifen.", "Please sign in with the invited email address to use DHN Loadout."), useSimplifiedRoles = false
+            emailSubject = L.T("Einladung zu DHN Loadout", "Invitation to DHN Loadout"), emailBody = L.T("Deine Anfrage für DHN Loadout ist freigegeben. 1. Diese Einladung annehmen und dich mit genau dieser E-Mail-Adresse bei Microsoft anmelden. 2. Danach DHN Loadout öffnen und auf „Mit Microsoft anmelden“ klicken.", "Your DHN Loadout request has been approved. 1. Accept this invitation and sign in to Microsoft with exactly this email address. 2. Then open DHN Loadout and click “Sign in with Microsoft”."), useSimplifiedRoles = false
         }, digest);
         if (result.ValueKind != JsonValueKind.Object) throw new IOException(L.T("Microsoft hat kein Ergebnis zur Einladung zurückgegeben.", "Microsoft returned no result for the invitation."));
         if (result.TryGetProperty("ShareObject", out var wrapped)) result = wrapped;

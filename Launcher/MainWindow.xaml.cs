@@ -241,6 +241,7 @@ public partial class MainWindow : Window
         LoginBack.Visibility = Visibility.Collapsed;
         LoginPanel.Visibility = Visibility.Visible;
         RegistrationAccessGroup.Visibility = string.IsNullOrWhiteSpace(configuration.RegistrationUrl) ? Visibility.Collapsed : Visibility.Visible;
+        ShowPendingRegistrationNotice();
     }
 
     // Microsoft answers a sign-in with an account that is not (yet) a guest with AADSTS50020 and a technical page.
@@ -255,9 +256,8 @@ public partial class MainWindow : Window
             if (!System.Text.RegularExpressions.Regex.IsMatch(text, @"AADSTS(50020|90072|50034|500200)")) return;
             ShowLoginGate();
             Browser.CoreWebView2.Navigate("about:blank");
-            LoginNoticeText.Text = L.T("Dein Microsoft-Konto hat noch keinen Zugang zu DHN.\n\n• Noch nicht angefragt? Klick unten auf „Zugang anfragen“.\n• Schon angefragt? Dann kommt eine Einladungsmail von Microsoft. Nimm sie an und melde dich erst danach hier an. Achte darauf, dasselbe Konto zu verwenden.",
-                "Your Microsoft account does not have access to DHN yet.\n\n• Not requested yet? Click “Request access” below.\n• Already requested? Microsoft sends you an invitation email. Accept it, then sign in here, using the same account.");
-            LoginNotice.Visibility = Visibility.Visible;
+            ShowLoginNotice(L.T("Dein Microsoft-Konto hat noch keinen Zugang zu DHN.\n\n• Noch nicht angefragt? Klick unten auf „Zugang anfragen“.\n• Schon angefragt? Dann kommt eine Einladungsmail von Microsoft. Nimm sie an und melde dich erst danach hier an. Achte darauf, dasselbe Konto zu verwenden.",
+                "Your Microsoft account does not have access to DHN yet.\n\n• Not requested yet? Click “Request access” below.\n• Already requested? Microsoft sends you an invitation email. Accept it, then sign in here, using the same account."), true);
             Status.Text = L.T("Dieses Microsoft-Konto ist noch nicht freigegeben.", "This Microsoft account has not been approved yet.");
         }
         catch { }
