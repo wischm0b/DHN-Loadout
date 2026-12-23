@@ -224,6 +224,11 @@ public partial class AdminWindow : Window
                 {
                     foreach (var slot in participants)
                         foreach (var voter in slot.Voters) await source.SetNameAsync(workspace, voter.Id, slot.Item.Title, names);
+                    // Names of people without a slot (removed or test accounts) disappear from the crew list.
+                    var members = new HashSet<int>(participants.SelectMany(slot => slot.Voters).Select(voter => voter.Id));
+                    if (identity != null) members.Add(identity.Id);
+                    foreach (int gone in names.Keys.Where(id => !members.Contains(id)).ToArray())
+                        await source.SetNameAsync(workspace, gone, SharePointClient.RemovedName, names);
                     names = await source.ReadNamesAsync(workspace);
                 }
                 catch (Exception ex) { Status.Text = ex.Message; }

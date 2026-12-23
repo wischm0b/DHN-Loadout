@@ -220,9 +220,13 @@ internal sealed partial class SharePointClient(CoreWebView2 browser)
 
     // Crew names: the admin keeps one entry per Microsoft account (newest wins), so everyone sees the
     // participant name instead of the Microsoft account name. Guests can only read this list.
+    // The admin writes this name when someone leaves the crew; the list is append-only, so the newest entry wins.
+    public const string RemovedName = "~";
+
     public static Dictionary<int, string> CurrentNames(IEnumerable<CommunityEntry> entries) => entries
-        .Where(entry => int.TryParse(entry.Target, out _) && entry.Title.Trim().Length != 0)
-        .GroupBy(entry => int.Parse(entry.Target)).ToDictionary(group => group.Key, group => group.MaxBy(entry => entry.Id)!.Title.Trim());
+        .Where(entry => int.TryParse(entry.Target, out _))
+        .GroupBy(entry => int.Parse(entry.Target)).Select(group => (group.Key, Name: group.MaxBy(entry => entry.Id)!.Title.Trim()))
+        .Where(entry => entry.Name.Length != 0 && entry.Name != RemovedName).ToDictionary(entry => entry.Key, entry => entry.Name);
 
     public async Task<Dictionary<int, string>> ReadNamesAsync(WorkspaceConfiguration config)
     {
@@ -253,10 +257,10 @@ internal sealed partial class SharePointClient(CoreWebView2 browser)
         _ => new[] { "DhnDescription" }
     };
 
-    public async Task<IReadOnlyList<CommunityEntry>> ReadEntriesAsync(string url, CommunityKind kind, int top = 200, int afterId = 0)
+    public async Task<IReadOnlyList<CommunityEntry>> ReadEntriesAsync(string url, CommunityKind kind, int top = 200, int afterId = 0, int beforeId = 0)
     {
         string select = string.Join(",", new[] { "Id", "Title", "Created", "Author/Id", "Author/Title" }.Concat(EntryFields(kind)));
-        string query = $"&$select={select}&$expand=Author&$orderby=Id desc&$top={Compat.Clamp(top, 1, 500)}" + (afterId > 0 ? $"&$filter=Id gt {afterId}" : "");
+        string query = $"&$select={select}&$expand=Author&$orderby=Id desc&$top={Compat.Clamp(top, 1, 500)}" + (afterId > 0 ? $"&$filter=Id gt {afterId}" : beforeId > 0 ? $"&$filter=Id lt {beforeId}" : "");
         var data = await RequestAsync(ListEndpoint(url, "/items", query));
         return data.GetProperty("results").EnumerateArray().Select(item =>
         {
