@@ -2,6 +2,7 @@ using System.IO;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 
@@ -30,23 +31,15 @@ public partial class MainWindow
             {
                 var request = new RegistrationRequest(Guid.NewGuid().ToString("N"), name.Text.Trim(), email.Text.Trim(), code.Text.Trim()).Validate();
                 registrationSending = true; button.IsEnabled = false; lastRegistrationRequest = request;
-                Status.Text = L.T("Registrierungsanfrage wird übertragen …", "Sending registration request …");
+                Status.Text = L.T("OneDrive-Formular wird geöffnet …", "Opening the OneDrive form …");
                 await UploadRegistrationAsync(card, request);
-                Status.Text = L.T("Anfrage erfolgreich übertragen. Warte auf die Freigabe durch den Administrator.", "Request sent. Wait for the admin to approve it.");
+                Status.Text = L.T("OneDrive hat die Anfrage bestätigt. Als Nächstes kommt eine Einladungsmail von Microsoft: annehmen, dann hier anmelden.", "OneDrive confirmed the request. Next you get an invitation email from Microsoft: accept it, then sign in here.");
                 code.Clear();
             }
+            catch (OperationCanceledException) { Status.Text = L.T("Formular geschlossen. Hat OneDrive den Upload bestätigt, ist alles gut. Sonst schick dem Administrator die Anfrage-Datei von deinem Desktop.", "Form closed. If OneDrive confirmed the upload, you are done. Otherwise send the admin the request file from your desktop."); }
             catch (IOException ex) when (lastRegistrationRequest != null)
             {
-                // Fallback: the request as a file on the desktop. The admin puts it into the registration folder and
-                // approves it there as usual. It contains only name, email, invite code and a random id.
-                string fallback = "";
-                try
-                {
-                    fallback = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "DHN-Anfrage-" + lastRegistrationRequest.Id + ".json");
-                    File.WriteAllText(fallback, JsonSerializer.Serialize(lastRegistrationRequest, WorkspaceConfiguration.Json));
-                }
-                catch { fallback = ""; }
-                Status.Text = ex.Message + (fallback.Length == 0 ? "" : L.T($" Die Anfrage liegt jetzt als Datei „{Path.GetFileName(fallback)}“ auf deinem Desktop: schick sie dem Administrator.", $" The request is now saved as “{Path.GetFileName(fallback)}” on your desktop: send it to the admin."));
+                Status.Text = ex.Message + L.T($" Schick dem Administrator die Datei „DHN-Anfrage-{lastRegistrationRequest.Id}.json“ von deinem Desktop.", $" Send the admin the file “DHN-Anfrage-{lastRegistrationRequest.Id}.json” from your desktop.");
             }
             catch (Exception ex) { Status.Text = ex.Message; }
             finally { registrationSending = false; button.IsEnabled = true; }
@@ -63,13 +56,28 @@ public partial class MainWindow
 
     private RegistrationRequest? lastRegistrationRequest;
 
+    // The OneDrive file request form is shown visibly. The launcher only prepares it (request file selected,
+    // name filled in); the participant clicks "Upload" themselves and sees Microsoft's own confirmation.
+    // Clicking for them proved unreliable: the launcher could not tell whether OneDrive really accepted the file.
     private async Task UploadRegistrationAsync(Panel card, RegistrationRequest request)
     {
         if (!TrustedNavigation.TryHttps(configuration.RegistrationUrl, out var target) || !target.IdnHost.EndsWith(".sharepoint.com", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException(L.T("Die Registrierung benötigt den vollständigen SharePoint-Dateianforderungslink.", "Registration needs the full SharePoint file request link."));
+        SaveRequestCopy(request);
+        // Own window: a WebView2 inside the scrolling page would draw over the rest of the launcher.
+        var hint = new Border { Background = new SolidColorBrush(Color.FromRgb(0x2A, 0x1D, 0x3F)), BorderBrush = Accent, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14), Padding = new Thickness(14, 10, 14, 10), Margin = new Thickness(14, 14, 14, 10),
+            Child = Label(L.T("Letzter Schritt: Unten im OneDrive-Formular ist deine Anfrage-Datei schon ausgewählt. Trag Vor- und Nachname ein, falls leer, klick auf „Hochladen“ und warte, bis OneDrive den Upload bestätigt.",
+                "Last step: your request file is already selected in the OneDrive form below. Fill in first and last name if empty, click “Upload” and wait until OneDrive confirms it."), 14, null, true) };
         // A separate browser profile keeps the anonymous upload apart from the Microsoft login session.
-        using var uploadView = new WebView2 { Visibility = Visibility.Collapsed, Width = 900, Height = 600 };
-        card.Children.Add(uploadView);
+        var uploadView = new WebView2();
+        var cancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var layout = new DockPanel { Background = new SolidColorBrush(Color.FromRgb(0x10, 0x14, 0x25)) };
+        DockPanel.SetDock(hint, Dock.Top); layout.Children.Add(hint); layout.Children.Add(uploadView);
+        var window = new Window { Owner = this, Title = L.T("DHN – Zugang anfragen", "DHN – Request access"), Width = 920, Height = 760, WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = layout, Icon = Icon, ShowInTaskbar = false };
+        bool closing = false;
+        window.Closed += (_, _) => { if (!closing) cancelled.TrySetResult(true); };
+        window.Show();
+        string log = "";
         try
         {
             var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(settingsDirectory, "RegistrationUploadProfile"));
@@ -93,34 +101,29 @@ public partial class MainWindow
             string[] nameParts = request.Name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             string firstName = nameParts[0];
             string lastName = nameParts.Length > 1 ? string.Join(" ", nameParts.Skip(1)) : firstName;
-            bool fileSelected = false, submitted = false;
-            string name = "DHN-Anfrage-" + request.Id + ".json";
-            // 75 seconds to fill in the form; after the click on "Upload" another two minutes for slow connections.
-            var until = DateTime.UtcNow.AddSeconds(75);
-            string hint = "";
+            string fileName = "DHN-Anfrage-" + request.Id + ".json";
+            bool fileSelected = false;
+            uploadView.Focus();
+            var until = DateTime.UtcNow.AddMinutes(10);
             while (DateTime.UtcNow < until)
             {
+                if (cancelled.Task.IsCompleted) throw new OperationCanceledException();
                 if (!Allowed(core.Source)) throw new IOException(L.T("Der Dateieingang hat auf eine unerwartete Adresse weitergeleitet.", "The file request page redirected to an unexpected address."));
-                string payload = JsonSerializer.Serialize(new { origin = target.GetLeftPart(UriPartial.Authority), name, contents = JsonSerializer.Serialize(request, WorkspaceConfiguration.Json), firstName, lastName, fileSelected, submitted });
+                string payload = JsonSerializer.Serialize(new { origin = target.GetLeftPart(UriPartial.Authority), name = fileName, contents = JsonSerializer.Serialize(request, WorkspaceConfiguration.Json), firstName, lastName, fileSelected });
                 string script = """
                     (request => {
                       if (location.origin !== request.origin) return 'waiting';
                       const text = document.body?.innerText || '';
-                      // Microsoft words the confirmation differently by language and version, so match the gist, not one exact sentence.
-                      const success = /(?:(?:have been|were|was|successfully)\s+uploaded|uploaded\s+successfully|upload\s+(?:complete|successful|finished)|(?:wurde|wurden|sind|ist|erfolgreich)\s+hochgeladen|hochladen\s+(?:abgeschlossen|erfolgreich)|hochgeladen\s*[.!]?$)/i;
-                      const lines = text.split(/\r?\n/).map(line => line.trim()).filter(line => line.length > 0 && line.length < 160);
-                      if (request.submitted && lines.some(line => success.test(line))) return 'success';
-                      if (request.submitted) {
-                        const problem = lines.find(line => /fehler|error|erforderlich|required|nicht m(?:ö|oe)glich|failed|fehlgeschlagen|try again|erneut/i.test(line));
-                        if (problem) return 'problem:' + problem;
-                      }
+                      // Only Microsoft's own confirmation counts; it appears once the file is really stored.
+                      const success = /^(?:your files? (?:has|have) been uploaded(?: successfully)?|your files were uploaded(?: successfully)?|files? (?:successfully uploaded|uploaded successfully)|upload (?:complete|successful)|(?:ihre |alle )?datei(?:en)? (?:wurde[n]? |sind )?(?:erfolgreich )?hochgeladen|hochladen (?:abgeschlossen|erfolgreich))[.!]?$/i;
+                      if (request.fileSelected && text.split(/\r?\n/).some(line => success.test(line.trim()))) return 'success';
                       const fieldLabel = input => [input.getAttribute('aria-label'), input.placeholder, input.name, input.id,
                         ...(Array.from(input.labels || []).map(label => label.textContent)),
                         ...(input.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => document.getElementById(id)?.textContent)].filter(Boolean).join(' ');
                       for (const input of document.querySelectorAll('input:not([type=file]):not([type=hidden])')) {
                         const label = fieldLabel(input);
                         const value = /first.?name|given.?name|vorname/i.test(label) ? request.firstName : /last.?name|surname|nachname|familienname/i.test(label) ? request.lastName : '';
-                        if (!value || input.value === value || input.disabled || input.readOnly) continue;
+                        if (!value || input.value.length !== 0 || input.disabled || input.readOnly || document.activeElement === input) continue;
                         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
                         input.dispatchEvent(new Event('input', {bubbles:true}));
                         input.dispatchEvent(new Event('change', {bubbles:true}));
@@ -135,41 +138,49 @@ public partial class MainWindow
                         input.dispatchEvent(new Event('change', {bubbles:true}));
                         return 'file-selected';
                       }
-                      if (!request.submitted) {
-                        const button = Array.from(document.querySelectorAll('button, input[type=submit], [role=button]')).find(element => {
-                          const label = (element.getAttribute('aria-label') || element.innerText || element.value || '').trim();
-                          const style = getComputedStyle(element);
-                          return !element.disabled && element.getAttribute('aria-disabled') !== 'true' && style.display !== 'none' && style.visibility !== 'hidden' &&
-                            /^(?:upload(?:\s+(?:\d+\s+)?files?)?|(?:\d+\s+)?datei(?:en)? hochladen|hochladen)$/i.test(label);
-                        });
-                        if (button) { button.click(); return 'submitted'; }
-                      }
                       return 'waiting';
                     })
                     """ + "(" + payload + ")";
                 string? result = JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync(script));
-                if (result == "success") return;
+                if (result == "success") { log = "success"; return; }
                 if (result == "file-selected") fileSelected = true;
-                if (result == "submitted" && !submitted) { submitted = true; until = DateTime.UtcNow.AddSeconds(120); }
-                if (result?.StartsWith("problem:", StringComparison.Ordinal) == true) hint = result.Substring(8);
-                await Task.Delay(TimeSpan.FromMilliseconds(800));
+                await Task.WhenAny(Task.Delay(TimeSpan.FromMilliseconds(700)), cancelled.Task);
             }
+            log = "timeout";
+            throw new IOException(L.T("OneDrive hat keinen Upload bestätigt.", "OneDrive did not confirm an upload."));
+        }
+        finally
+        {
             // Diagnosis for the admin: what the form looked like at the end (labels and visible text, no address or token).
             try
             {
-                string snapshot = JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync("""
+                string snapshot = uploadView.CoreWebView2 == null ? "" : JsonSerializer.Deserialize<string>(await uploadView.CoreWebView2.ExecuteScriptAsync("""
                     (() => {
                       const label = e => (e.getAttribute('aria-label') || e.innerText || e.value || e.placeholder || e.name || '').trim().slice(0, 80);
-                      return ['INPUTS: ' + Array.from(document.querySelectorAll('input')).map(e => e.type + ':' + label(e) + (e.disabled ? '(disabled)' : '')).join(' | '),
+                      return ['INPUTS: ' + Array.from(document.querySelectorAll('input')).map(e => e.type + ':' + label(e) + (e.type === 'file' ? '(' + (e.files?.length || 0) + ' files)' : '') + (e.disabled ? '(disabled)' : '')).join(' | '),
                               'BUTTONS: ' + Array.from(document.querySelectorAll('button, [role=button], input[type=submit]')).map(e => label(e) + (e.disabled || e.getAttribute('aria-disabled') === 'true' ? '(disabled)' : '')).join(' | '),
                               'TEXT:', (document.body?.innerText || '').slice(0, 4000)].join('\n');
                     })()
                     """)) ?? "";
-                File.WriteAllText(Path.Combine(settingsDirectory, "registration-log.txt"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} v{AppVersion.Text} fileSelected={fileSelected} submitted={submitted}\n{snapshot}");
+                File.WriteAllText(Path.Combine(settingsDirectory, "registration-log.txt"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} v{AppVersion.Text} result={(log.Length == 0 ? "cancelled/error" : log)}\n{snapshot}");
             }
             catch { }
-            throw new IOException(submitted ? L.T("OneDrive hat den Upload nicht bestätigt. Vielleicht ist die Anfrage trotzdem angekommen; frag beim Administrator nach. Ein erneuter Versuch schadet nicht.", "OneDrive did not confirm the upload. The request may still have arrived; check with the admin. Trying again does no harm.") + (hint.Length == 0 ? "" : " (OneDrive: " + hint + ")") : L.T("OneDrive konnte die Anfrage nicht automatisch übertragen. Der Dateianforderungslink oder die Uploadseite muss überprüft werden.", "OneDrive could not send the request automatically. The file request link or upload page needs checking."));
+            closing = true;
+            if (log == "success") await Task.Delay(1500); // let the participant see Microsoft's confirmation
+            window.Close();
         }
-        finally { card.Children.Remove(uploadView); }
+    }
+
+    // A copy of every request on the desktop: if OneDrive loses it, the participant sends this file to the admin,
+    // who drops it into the registration folder. Contains only name, email, invite code and a random id.
+    private string SaveRequestCopy(RegistrationRequest request)
+    {
+        try
+        {
+            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "DHN-Anfrage-" + request.Id + ".json");
+            File.WriteAllText(path, JsonSerializer.Serialize(request, WorkspaceConfiguration.Json));
+            return path;
+        }
+        catch { return ""; }
     }
 }
