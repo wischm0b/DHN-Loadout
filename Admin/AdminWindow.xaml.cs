@@ -374,6 +374,7 @@ public partial class AdminWindow : Window
         var mode = Select(card, L.T("Installationsart", "Install type"), new[] { L.T("Manuell", "Manual"), L.T("ZIP automatisch entpacken", "Unpack ZIP automatically"), "EXE-Setup" }, "");
         mode.SelectedIndex = 0;
         var startExe = Field(card, L.T("Start-EXE im ZIP (z. B. bin\\game.exe)", "Start EXE inside the ZIP (e.g. bin\\game.exe)"));
+        var cdKey = Field(card, L.T("CD-Key (nur UT 2004, wird beim ersten Start in die Registry eingetragen)", "CD key (UT 2004 only, written to the registry on first start)"));
         var exeChoices = new ComboBox { Visibility = Visibility.Collapsed };
         card.Children.Add(exeChoices);
         exeChoices.SelectionChanged += (_, _) => { if (exeChoices.SelectedItem is string relative) startExe.Text = relative; };
@@ -538,6 +539,7 @@ public partial class AdminWindow : Window
             checksum.Text = SharePointClient.Value(item, list, "SHA256");
             size.Text = SharePointClient.Value(item, list, "GroesseGB");
             startExe.Text = SharePointClient.Metadata(item, list, "DhnStartExe");
+            cdKey.Text = SharePointClient.Metadata(item, list, "DhnCdKey");
             mode.SelectedIndex = SharePointClient.Metadata(item, list, "DhnInstallMode") switch { "zip" => 1, "setup" => 2, _ => 0 };
             cover.SelectedItem = covers.FirstOrDefault(entry => entry.File.Name == SharePointClient.Metadata(item, list, "DhnCover"));
             SetFit(CoverFit.Parse(SharePointClient.Metadata(item, list, "DhnCoverFit")));
@@ -558,7 +560,7 @@ public partial class AdminWindow : Window
             else if (selected.SelectedItem is not SharePointItem current || SharePointClient.DownloadLink(current, list) != storedDownload) checksum.Clear();
         };
         var actions = new WrapPanel(); card.Children.Add(actions);
-        Button(actions, L.T("NEUES SPIEL", "NEW GAME"), (_, _) => { selected.SelectedIndex = -1; title.Clear(); version.Text = "1.0"; description.Clear(); checksum.Clear(); size.Text = "0"; file.SelectedIndex = -1; storedDownload = ""; startExe.Clear(); mode.SelectedIndex = 0; cover.SelectedIndex = -1; SetFit(CoverFit.Default); }, true);
+        Button(actions, L.T("NEUES SPIEL", "NEW GAME"), (_, _) => { selected.SelectedIndex = -1; title.Clear(); version.Text = "1.0"; description.Clear(); checksum.Clear(); size.Text = "0"; file.SelectedIndex = -1; storedDownload = ""; startExe.Clear(); cdKey.Clear(); mode.SelectedIndex = 0; cover.SelectedIndex = -1; SetFit(CoverFit.Default); }, true);
         Button(actions, L.T("SPEICHERN", "SAVE"), async (_, _) => await RunAsync(async () =>
         {
             if (!double.TryParse(size.Text.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double gb)) throw new InvalidDataException(L.T("Ungültige Dateigröße.", "Invalid file size."));
@@ -566,7 +568,7 @@ public partial class AdminWindow : Window
             if (installMode != "" && (checksum.Text.Trim().Length != 64 || file.SelectedItem is not SharePointFile package ||
                 !package.Name.EndsWith(installMode == "zip" ? ".zip" : ".exe", StringComparison.OrdinalIgnoreCase) || (installMode == "zip" && string.IsNullOrWhiteSpace(startExe.Text))))
                 throw new InvalidDataException(L.T("Für die Installation benötigst du das passende Paket, SHA-256 und bei ZIP den Start-EXE-Pfad.", "Installing needs the matching package, SHA-256 and, for ZIPs, the start EXE path."));
-            var game = new GameDetails(title.Text, version.Text, description.Text, storedDownload, checksum.Text.Trim(), gb, startExe.Text.Trim(), (cover.SelectedItem as CoverChoice)?.File.Name ?? "", installMode, cover.SelectedItem is CoverChoice ? preview.Fit.Serialize() : "");
+            var game = new GameDetails(title.Text, version.Text, description.Text, storedDownload, checksum.Text.Trim(), gb, startExe.Text.Trim(), (cover.SelectedItem as CoverChoice)?.File.Name ?? "", installMode, cover.SelectedItem is CoverChoice ? preview.Fit.Serialize() : "", CdKeyRegistry.Normalize(cdKey.Text));
             await client!.SaveGameAsync(list, selected.SelectedItem as SharePointItem, game);
             await LoadPageAsync("games"); Status.Text = L.T("Spiel gespeichert. Es steht automatisch zur Abstimmung.", "Game saved. It is automatically up for voting.");
         }));
