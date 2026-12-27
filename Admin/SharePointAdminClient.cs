@@ -7,7 +7,7 @@ using System.Xml.Linq;
 namespace DHN.Launcher;
 
 internal sealed record AdminIdentity(int Id, string Name, string Email);
-internal sealed record GameDetails(string Title, string Version, string Description, string Download, string Checksum, double SizeGb, string StartExe, string Cover, string InstallMode, string CoverFit = "", string CdKey = "");
+internal sealed record GameDetails(string Title, string Version, string Description, string Download, string Checksum, double SizeGb, string StartExe, string Cover, string InstallMode, string CoverFit = "", string CdKey = "", string KeyPath = "", string KeyName = "");
 internal sealed record WorkspaceGuest(int Id, string Name, string Email);
 internal sealed record ParticipantAccess(SharePointItem Item, IReadOnlyList<WorkspaceGuest> Voters);
 internal sealed record UploadedFile(SharePointFile File, string Checksum);
@@ -75,10 +75,11 @@ internal sealed partial class SharePointClient
         if (game.StartExe.Length != 0 && (!game.StartExe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || Path.IsPathRooted(game.StartExe) ||
             game.StartExe.Split('\\', '/').Any(part => part is ".." or "." or "" || part.Contains(':'))))
             throw new InvalidDataException(L.T("Bitte einen relativen EXE-Pfad innerhalb des Spielpakets eingeben.", "Enter a relative EXE path inside the game package."));
-        if (game.CdKey.Length != 0 && !CdKeyRegistry.Supports(game.StartExe))
-            throw new InvalidDataException(L.T("Ein CD-Key wird bisher nur für UT 2004 unterstützt (Start-EXE UT2004.exe).", "A CD key is only supported for UT 2004 so far (start EXE UT2004.exe)."));
-        if (game.CdKey.Length != 0 && !CdKeyRegistry.IsValid(game.CdKey))
-            throw new InvalidDataException(L.T("Den CD-Key mit Bindestrichen eingeben, z. B. XXXXX-XXXXX-XXXXX-XXXXX.", "Enter the CD key with dashes, e.g. XXXXX-XXXXX-XXXXX-XXXXX."));
+        if (game.CdKey.Length != 0 || game.KeyPath.Length != 0)
+        {
+            var entry = CdKeyEntry.Parse(game.KeyPath, game.KeyName, game.CdKey);
+            game = game with { CdKey = entry.Key, KeyPath = entry.Path, KeyName = entry.ValueName };
+        }
         // Read the actual server schema, including columns created by an earlier interrupted save.
         var fields = await ReadFieldsAsync(list.Api);
         foreach (var (key, title) in CatalogMetadataFields)
@@ -101,7 +102,7 @@ internal sealed partial class SharePointClient
         }
         list = list with { Fields = fields };
         var values = new Dictionary<string, object> { ["Title"] = game.Title.Trim() };
-        foreach (var (key, value) in new[] { ("DhnStartExe", game.StartExe), ("DhnCover", game.Cover), ("DhnInstallMode", game.InstallMode), ("DhnPackagePath", game.Download), ("DhnCoverFit", game.CoverFit), ("DhnCdKey", game.CdKey) })
+        foreach (var (key, value) in new[] { ("DhnStartExe", game.StartExe), ("DhnCover", game.Cover), ("DhnInstallMode", game.InstallMode), ("DhnPackagePath", game.Download), ("DhnCoverFit", game.CoverFit), ("DhnCdKey", game.CdKey), ("DhnKeyPath", game.KeyPath), ("DhnKeyName", game.KeyName) })
         {
             var field = FindMetadataField(fields, key) ?? throw new InvalidDataException(L.T($"Microsoft hat die Katalogspalte {key} nicht bereitgestellt.", $"Microsoft did not provide the catalog column {key}."));
             if (field.Type is not ("Text" or "Note")) throw new InvalidDataException(L.T($"Die Katalogspalte {field.Title} hat einen unerwarteten Typ.", $"The catalog column {field.Title} has an unexpected type."));

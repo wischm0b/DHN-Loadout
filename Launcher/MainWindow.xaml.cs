@@ -504,16 +504,19 @@ public partial class MainWindow : Window
     // it reports that itself, and the next start asks again.
     private async Task EnsureCdKeyAsync(InstalledGame game)
     {
-        if (!CdKeyRegistry.Supports(game.Executable) || cachedCatalog is not { } list) return;
+        if (cachedCatalog is not { } list) return;
         var item = list.Items.FirstOrDefault(entry => CatalogGameId(list.Api, entry.Id) == game.Id);
-        string key = item == null ? "" : CdKeyRegistry.Normalize(SharePointClient.Metadata(item, list, "DhnCdKey"));
+        if (item == null) return;
+        string key = SharePointClient.Metadata(item, list, "DhnCdKey");
         if (key.Length == 0) return;
         writingCdKey = true;
         try
         {
-            if (!CdKeyRegistry.IsMissing(game.Executable)) return;
-            Status.Text = L.T("CD-Key wird eingetragen. Bitte die Windows-Abfrage bestätigen …", "Entering the CD key. Please confirm the Windows prompt …");
-            bool written = await Task.Run(() => CdKeyRegistry.Write(game.Executable, key));
+            var (path, valueName) = CdKeyEntry.WithDefaults(SharePointClient.Metadata(item, list, "DhnKeyPath"), SharePointClient.Metadata(item, list, "DhnKeyName"), key, game.Executable);
+            var entry = CdKeyEntry.Parse(path, valueName, key);
+            if (!entry.IsMissing(game.Executable)) return;
+            if (entry.Machine) Status.Text = L.T("CD-Key wird eingetragen. Bitte die Windows-Abfrage bestätigen …", "Entering the CD key. Please confirm the Windows prompt …");
+            bool written = await Task.Run(() => entry.Write(game.Executable));
             Status.Text = written ? L.T("CD-Key eingetragen.", "CD key entered.")
                 : L.T("CD-Key nicht eingetragen, weil die Windows-Abfrage abgelehnt wurde. Beim nächsten Start wird erneut gefragt.", "CD key not entered because the Windows prompt was declined. You will be asked again at the next start.");
         }
