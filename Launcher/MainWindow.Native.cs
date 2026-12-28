@@ -340,10 +340,12 @@ public partial class MainWindow
                 var vote = VoteButton(VoteCount(id), IsMyVote(id), async () => await CastVoteAsync(id, gameTitle));
                 DockPanel.SetDock(vote, Dock.Right); actions.Children.Add(vote);
             }
+            if (installed != null && Cod4Profile.IsCod4(installed.Executable)) card.Children.Add(Cod4Button(installed));
         }
         foreach (var game in installedGames.Where(game => !represented.Contains(game.Id) && File.Exists(game.Executable) && game.Title.Contains(catalogSearch, StringComparison.OrdinalIgnoreCase)))
         {
             var card = GameTile(tiles, game.Title, L.T("INSTALLIERT", "INSTALLED"), game.Version); var play = Action(L.T("Spielen", "Play")); play.Click += (_, _) => LaunchGame(game); card.Children.Add(play);
+            if (Cod4Profile.IsCod4(game.Executable)) card.Children.Add(Cod4Button(game));
         }
         if (!onlyInstalled && workspaceAuthenticated)
         {

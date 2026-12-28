@@ -51,6 +51,7 @@ public partial class MainWindow : Window
         LoadInstalledGames();
         LoadDownloads();
         LoadPlaytime();
+        WatchCod4();
         try
         {
             string saved = Path.Combine(settingsDirectory, "workspace.json");
