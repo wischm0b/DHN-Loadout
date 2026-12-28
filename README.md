@@ -17,3 +17,7 @@ dotnet build Launcher/DHN.Launcher.csproj -c Release
 The result is a single EXE in `Launcher/bin/Release/net48/`. The admin tools are part of the same EXE and only show up for the workspace owner.
 
 To bake your workspace links into the EXE, copy `Microsoft365/dhn-workspace.example.json` to `Microsoft365/dhn-workspace.configured.json` and fill it in. That file is ignored by git. Without it the launcher asks for the links on first start.
+
+## License
+
+GPL-3.0, see [LICENSE](LICENSE). The CoD 4 profile code in `Launcher/Cod4Profile.cs` is based on [iwmtool](https://github.com/spmn/iwmtool) by spmn.
