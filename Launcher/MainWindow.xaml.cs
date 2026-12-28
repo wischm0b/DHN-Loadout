@@ -484,16 +484,44 @@ public partial class MainWindow : Window
         LaunchGame(game);
     }
 
-    private void LaunchGame(InstalledGame game)
+    private bool writingCdKey;
+
+    private async void LaunchGame(InstalledGame game)
     {
+        if (writingCdKey) return;
         try
         {
             if (!File.Exists(game.Executable) || !Path.GetExtension(game.Executable).Equals(".exe", StringComparison.OrdinalIgnoreCase))
             { Status.Text = L.T("Spiel-EXE fehlt. Bitte verknüpfe das Spiel erneut.", "Game EXE missing. Please link the game again."); return; }
+            await EnsureCdKeyAsync(game);
             var process = Process.Start(new ProcessStartInfo(game.Executable) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(game.Executable)! });
             if (process != null) TrackGame(game, process);
         }
         catch (Exception ex) { Status.Text = ex.Message; }
+    }
+
+    // Enters the CD key from the catalog when this PC has none yet. The game starts either way: without a key
+    // it reports that itself, and the next start asks again.
+    private async Task EnsureCdKeyAsync(InstalledGame game)
+    {
+        if (cachedCatalog is not { } list) return;
+        var item = list.Items.FirstOrDefault(entry => CatalogGameId(list.Api, entry.Id) == game.Id);
+        if (item == null) return;
+        string key = SharePointClient.Metadata(item, list, "DhnCdKey");
+        if (key.Length == 0) return;
+        writingCdKey = true;
+        try
+        {
+            var (path, valueName) = CdKeyEntry.WithDefaults(SharePointClient.Metadata(item, list, "DhnKeyPath"), SharePointClient.Metadata(item, list, "DhnKeyName"), key, game.Executable);
+            var entry = CdKeyEntry.Parse(path, valueName, key);
+            if (!entry.IsMissing(game.Executable)) return;
+            if (entry.Machine) Status.Text = L.T("CD-Key wird eingetragen. Bitte die Windows-Abfrage bestätigen …", "Entering the CD key. Please confirm the Windows prompt …");
+            bool written = await Task.Run(() => entry.Write(game.Executable));
+            Status.Text = written ? L.T("CD-Key eingetragen.", "CD key entered.")
+                : L.T("CD-Key nicht eingetragen, weil die Windows-Abfrage abgelehnt wurde. Beim nächsten Start wird erneut gefragt.", "CD key not entered because the Windows prompt was declined. You will be asked again at the next start.");
+        }
+        catch (Exception ex) { Status.Text = ex.Message; }
+        finally { writingCdKey = false; }
     }
 
     private void RemoveGame_Click(object sender, RoutedEventArgs e)

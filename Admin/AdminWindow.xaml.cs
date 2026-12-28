@@ -377,6 +377,14 @@ public partial class AdminWindow : Window
         var exeChoices = new ComboBox { Visibility = Visibility.Collapsed };
         card.Children.Add(exeChoices);
         exeChoices.SelectionChanged += (_, _) => { if (exeChoices.SelectedItem is string relative) startExe.Text = relative; };
+        var needsKey = new CheckBox { Content = L.T("Spiel braucht einen CD-Key in der Registry", "Game needs a CD key in the registry"), Foreground = Accent, Margin = new Thickness(0, 4, 0, 12) };
+        card.Children.Add(needsKey);
+        var keyFields = new StackPanel { Visibility = Visibility.Collapsed }; card.Children.Add(keyFields);
+        needsKey.Checked += (_, _) => keyFields.Visibility = Visibility.Visible;
+        needsKey.Unchecked += (_, _) => keyFields.Visibility = Visibility.Collapsed;
+        var keyPath = Field(keyFields, L.T(@"Registry-Pfad (z. B. HKEY_LOCAL_MACHINE\SOFTWARE\Hersteller\Spiel, aus der Adresszeile von regedit)", @"Registry path (e.g. HKEY_LOCAL_MACHINE\SOFTWARE\Publisher\Game, from the address line of regedit)"));
+        var keyName = Field(keyFields, L.T("Name des Werts (z. B. CDKey, leer = Standardwert)", "Value name (e.g. CDKey, empty = default value)"));
+        var cdKey = Field(keyFields, L.T("CD-Key (für alle mit Katalogzugang lesbar)", "CD key (readable by everyone with catalog access)"));
         var zipButton = Button(card, L.T("LOKALES ZIP AUSWÄHLEN UND PRÜFEN", "CHOOSE AND CHECK LOCAL ZIP"), async (_, _) =>
         {
             if (file.SelectedItem is not SharePointFile package || !package.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) { Status.Text = L.T("Wähle zuerst das ZIP-Paket aus.", "Choose the ZIP package first."); return; }
@@ -538,6 +546,9 @@ public partial class AdminWindow : Window
             checksum.Text = SharePointClient.Value(item, list, "SHA256");
             size.Text = SharePointClient.Value(item, list, "GroesseGB");
             startExe.Text = SharePointClient.Metadata(item, list, "DhnStartExe");
+            cdKey.Text = SharePointClient.Metadata(item, list, "DhnCdKey");
+            (keyPath.Text, keyName.Text) = CdKeyEntry.WithDefaults(SharePointClient.Metadata(item, list, "DhnKeyPath"), SharePointClient.Metadata(item, list, "DhnKeyName"), cdKey.Text, startExe.Text);
+            needsKey.IsChecked = cdKey.Text.Length != 0;
             mode.SelectedIndex = SharePointClient.Metadata(item, list, "DhnInstallMode") switch { "zip" => 1, "setup" => 2, _ => 0 };
             cover.SelectedItem = covers.FirstOrDefault(entry => entry.File.Name == SharePointClient.Metadata(item, list, "DhnCover"));
             SetFit(CoverFit.Parse(SharePointClient.Metadata(item, list, "DhnCoverFit")));
@@ -558,7 +569,7 @@ public partial class AdminWindow : Window
             else if (selected.SelectedItem is not SharePointItem current || SharePointClient.DownloadLink(current, list) != storedDownload) checksum.Clear();
         };
         var actions = new WrapPanel(); card.Children.Add(actions);
-        Button(actions, L.T("NEUES SPIEL", "NEW GAME"), (_, _) => { selected.SelectedIndex = -1; title.Clear(); version.Text = "1.0"; description.Clear(); checksum.Clear(); size.Text = "0"; file.SelectedIndex = -1; storedDownload = ""; startExe.Clear(); mode.SelectedIndex = 0; cover.SelectedIndex = -1; SetFit(CoverFit.Default); }, true);
+        Button(actions, L.T("NEUES SPIEL", "NEW GAME"), (_, _) => { selected.SelectedIndex = -1; title.Clear(); version.Text = "1.0"; description.Clear(); checksum.Clear(); size.Text = "0"; file.SelectedIndex = -1; storedDownload = ""; startExe.Clear(); cdKey.Clear(); keyPath.Clear(); keyName.Clear(); needsKey.IsChecked = false; mode.SelectedIndex = 0; cover.SelectedIndex = -1; SetFit(CoverFit.Default); }, true);
         Button(actions, L.T("SPEICHERN", "SAVE"), async (_, _) => await RunAsync(async () =>
         {
             if (!double.TryParse(size.Text.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double gb)) throw new InvalidDataException(L.T("Ungültige Dateigröße.", "Invalid file size."));
@@ -566,7 +577,9 @@ public partial class AdminWindow : Window
             if (installMode != "" && (checksum.Text.Trim().Length != 64 || file.SelectedItem is not SharePointFile package ||
                 !package.Name.EndsWith(installMode == "zip" ? ".zip" : ".exe", StringComparison.OrdinalIgnoreCase) || (installMode == "zip" && string.IsNullOrWhiteSpace(startExe.Text))))
                 throw new InvalidDataException(L.T("Für die Installation benötigst du das passende Paket, SHA-256 und bei ZIP den Start-EXE-Pfad.", "Installing needs the matching package, SHA-256 and, for ZIPs, the start EXE path."));
-            var game = new GameDetails(title.Text, version.Text, description.Text, storedDownload, checksum.Text.Trim(), gb, startExe.Text.Trim(), (cover.SelectedItem as CoverChoice)?.File.Name ?? "", installMode, cover.SelectedItem is CoverChoice ? preview.Fit.Serialize() : "");
+            bool useKey = needsKey.IsChecked == true;
+            if (useKey && (cdKey.Text.Trim().Length == 0 || keyPath.Text.Trim().Length == 0)) throw new InvalidDataException(L.T("Für den CD-Key Registry-Pfad und Key eingeben oder das Häkchen entfernen.", "Enter registry path and key for the CD key, or clear the checkbox."));
+            var game = new GameDetails(title.Text, version.Text, description.Text, storedDownload, checksum.Text.Trim(), gb, startExe.Text.Trim(), (cover.SelectedItem as CoverChoice)?.File.Name ?? "", installMode, cover.SelectedItem is CoverChoice ? preview.Fit.Serialize() : "", useKey ? cdKey.Text.Trim() : "", useKey ? keyPath.Text.Trim() : "", useKey ? keyName.Text.Trim() : "");
             await client!.SaveGameAsync(list, selected.SelectedItem as SharePointItem, game);
             await LoadPageAsync("games"); Status.Text = L.T("Spiel gespeichert. Es steht automatisch zur Abstimmung.", "Game saved. It is automatically up for voting.");
         }));
