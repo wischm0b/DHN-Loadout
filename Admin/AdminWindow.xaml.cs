@@ -354,7 +354,7 @@ public partial class AdminWindow : Window
         var title = Field(card, L.T("Titel", "Title"));
         var version = Field(card, "Version", "1.0");
         var description = Field(card, L.T("Beschreibung", "Description"), multiline: true);
-        var file = Select(card, L.T("Paketdatei aus dem Spieleordner", "Package file from the games folder"), files.Where(file => !file.Name.StartsWith(".dhn-upload-") && !SharePointClient.IsCover(file.Name)).ToArray(), "Name");
+        var file = Select(card, L.T("Paketdatei aus dem Spieleordner", "Package file from the games folder"), files.Where(file => !file.Name.StartsWith(".dhn-upload-") && !SharePointClient.IsCover(file.Name) && !GamePatch.IsPatchFile(file.Name)).ToArray(), "Name");
         var checksum = Field(card, "SHA-256");
         var hashButton = Button(card, L.T("PRÜFSUMME AUS LOKALER DATEI BERECHNEN", "CALCULATE CHECKSUM FROM LOCAL FILE"), async (_, _) =>
         {
@@ -588,6 +588,7 @@ public partial class AdminWindow : Window
             if (selected.SelectedItem is not SharePointItem item || !Confirm(L.T($"Spiel '{item.Title}' aus dem Katalog entfernen?", $"Remove '{item.Title}' from the catalog?"))) return;
             await RunAsync(async () => { await client!.RecycleItemAsync(list, item); await LoadPageAsync("games"); });
         }, true);
+        AddPatchCard(list, files, selected);
     }
 
     private void ShowFiles(IReadOnlyList<SharePointFile> files)

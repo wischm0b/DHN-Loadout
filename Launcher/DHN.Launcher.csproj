@@ -10,7 +10,7 @@
     <PlatformTarget>x64</PlatformTarget>
     <ApplicationIcon>DHN-C-Transparent.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>0.18.0</Version>
+    <Version>0.20.0</Version>
     <SatelliteResourceLanguages>de</SatelliteResourceLanguages>
     <DebugType>none</DebugType>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
@@ -31,6 +31,7 @@
     <Reference Include="Microsoft.VisualBasic" />
     <Compile Include="../Admin/AdminWindow.xaml.cs" Link="AdminWindow.xaml.cs" />
     <Compile Include="../Admin/AdminWindow.Registration.cs" Link="AdminWindow.Registration.cs" />
+    <Compile Include="../Admin/AdminWindow.Patches.cs" Link="AdminWindow.Patches.cs" />
     <Compile Include="../Admin/SharePointAdminClient.cs" Link="SharePointAdminClient.cs" />
     <Page Include="../Admin/AdminWindow.xaml" Link="AdminWindow.xaml" />
   </ItemGroup>

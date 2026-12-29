@@ -294,20 +294,25 @@ public partial class MainWindow
             if (!item.Title.Contains(catalogSearch, StringComparison.OrdinalIgnoreCase) || (onlyInstalled && installed == null)) continue;
             string version = SharePointClient.Value(item, list, "Version"), checksum = SharePointClient.Value(item, list, "SHA256");
             string mode = SharePointClient.Metadata(item, list, "DhnInstallMode"), startExe = SharePointClient.Metadata(item, list, "DhnStartExe");
-            var card = GameTile(tiles, item.Title, installed != null ? L.T("INSTALLIERT", "INSTALLED") : L.T("VERFÜGBAR", "AVAILABLE"), version);
+            // The catalog version belongs to the full package; the last patch defines the version players end up with.
+            var patches = CatalogPatches(item, list);
+            string current = patches.Length == 0 ? version : patches[patches.Length - 1].Version;
+            var card = GameTile(tiles, item.Title, installed != null ? L.T("INSTALLIERT", "INSTALLED") : L.T("VERFÜGBAR", "AVAILABLE"), current);
             var image = (CoverView)card.Tag;
             image.Fit = CoverFit.Parse(SharePointClient.Metadata(item, list, "DhnCoverFit"));
             var cover = cachedFiles.FirstOrDefault(file => SharePointClient.IsCover(file.Name) && file.Name == SharePointClient.Metadata(item, list, "DhnCover"));
             if (cover != null) _ = LoadCoverAsync(image, list.Api, cover, render);
             var description = SharePointClient.Value(item, list, "Beschreibung");
             if (description.Length != 0) { var detail = Label(description, 13, Muted); detail.MaxHeight = 38; detail.Margin = new Thickness(0, 2, 0, 0); detail.TextTrimming = TextTrimming.CharacterEllipsis; detail.ToolTip = description; card.Children.Add(detail); }
-            AddInstallationSummary(card, id, version);
+            AddInstallationSummary(card, id, current);
             // One compact row: play/install on the left, the vote button on the right.
             var actions = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 10, 0, 0) }; card.Children.Add(actions);
             var left = new StackPanel { Orientation = Orientation.Horizontal }; DockPanel.SetDock(left, Dock.Left);
             bool updated = installed != null && installed.Version == version && installed.Checksum.Equals(checksum, StringComparison.OrdinalIgnoreCase);
             var readySetup = downloads.FirstOrDefault(entry => entry.Package.Id == id && entry.Package.Checksum == checksum && entry.State == "Setup bereit" && File.Exists(entry.FilePath));
-            var running = downloads.FirstOrDefault(entry => entry.Package.Id == id && !entry.IsComplete && entry.State != "Abgebrochen");
+            var running = downloads.FirstOrDefault(entry => entry.Package.Id == id && !entry.IsComplete && entry.State != "Abgebrochen" && (entry.Package.Mode != "patch" || IsNextPatch(entry.Package)));
+            var missingPatches = installed == null || installed.Checksum.Equals(checksum, StringComparison.OrdinalIgnoreCase) ? GamePatch.Missing(patches, installed?.Patches) : patches;
+            long patchSize = missingPatches.Sum(patch => cachedFiles.FirstOrDefault(file => file.Name == patch.FileName)?.Length ?? 0);
             var gamePackage = package == null ? null : new GamePackage(id, item.Title, version, checksum, startExe, mode, package);
             if (installed != null && (updated || running == null))
             {
@@ -321,7 +326,7 @@ public partial class MainWindow
             else if (!updated || installed == null)
             {
                 string label = readySetup != null ? L.T("Setup starten", "Start setup") : mode == "zip" ? installed != null ? L.T("Aktualisieren", "Update") : L.T("Installieren", "Install") : L.T("Herunterladen", "Download");
-                if (readySetup == null && package != null && package.Length > 0) label += "  ·  " + FormatSize(package.Length);
+                if (readySetup == null && package != null && package.Length > 0) label += "  ·  " + FormatSize(package.Length + (mode == "zip" ? patchSize : 0));
                 var split = PackageSplitButton(label, async (_, _) =>
                 {
                     if (readySetup != null) await StartSetupAsync(readySetup);
@@ -332,6 +337,13 @@ public partial class MainWindow
                     (_, _) => LinkGameExe(id, item.Title, version, checksum));
                 split.Margin = new Thickness(0);
                 left.Children.Add(split);
+            }
+            else if (missingPatches.Length != 0)
+            {
+                var patch = Action(L.T("Aktualisieren", "Update") + (patchSize > 0 ? "  ·  " + FormatSize(patchSize) : "")); patch.Margin = new Thickness(0);
+                patch.ToolTip = L.T($"Kleiner Patch auf Version {current}. Spielstände und Einstellungen bleiben erhalten.", $"Small patch to version {current}. Saved games and settings are kept.");
+                patch.Click += (_, _) => { if (workspaceAuthenticated) StartPatching(installed); else Status.Text = L.T("Melde dich zum Herunterladen an.", "Sign in to download."); };
+                left.Children.Add(patch);
             }
             actions.Children.Add(left);
             if (votesAvailable)
@@ -349,7 +361,7 @@ public partial class MainWindow
         }
         if (!onlyInstalled && workspaceAuthenticated)
         {
-            foreach (var file in cachedFiles.Where(file => !SharePointClient.IsCover(file.Name) && !file.Name.StartsWith(".dhn-upload-") && !IsLauncherUpdateFile(file.Name) && !linked.Contains(file.ServerPath) &&
+            foreach (var file in cachedFiles.Where(file => !SharePointClient.IsCover(file.Name) && !file.Name.StartsWith(".dhn-upload-") && !IsLauncherUpdateFile(file.Name) && !GamePatch.IsPatchFile(file.Name) && !linked.Contains(file.ServerPath) &&
                 file.Name.Contains(catalogSearch, StringComparison.OrdinalIgnoreCase)))
             {
                 var card = GameTile(tiles, file.Name, L.T("DATEI", "FILE"), "");

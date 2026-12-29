@@ -96,6 +96,7 @@ public partial class MainWindow
     {
         if (package.Mode != "zip" || package.Checksum.Length != 64) return;
         if (!extractionGate.Wait(0)) { Status.Text = L.T("Es wird gerade ein Spiel entpackt. Bitte kurz warten.", "A game is being unpacked. Please wait a moment."); return; }
+        bool installed = false;
         try
         {
             var dialog = new OpenFileDialog { Filter = L.T("ZIP-Spielpaket (*.zip)|*.zip", "ZIP game package (*.zip)|*.zip"), Title = L.T("Bereits heruntergeladenes Spielpaket auswählen", "Choose an already downloaded game package"), InitialDirectory = downloadDirectory, CheckFileExists = true };
@@ -112,10 +113,12 @@ public partial class MainWindow
             RegisterInstalledPackage(package, executable);
             ReportInstallation(package.Id, package.Title, package.Version, "Vorhandenes ZIP");
             Status.Text = L.T("Spiel installiert. Ein erneuter Download war nicht nötig.", "Game installed. No new download was needed.");
+            installed = true;
             if (activePage == "catalog") RefreshCatalogFromCache();
         }
         catch (Exception ex) { Status.Text = ex.Message; }
         finally { installingPackage = false; extractionGate.Release(); }
+        if (installed) BeginNextPatch(package.Id);
     }
 
     private void RegisterInstalledPackage(GamePackage package, string executable)
@@ -145,6 +148,15 @@ public partial class MainWindow
             return;
         }
         var package = entry.Package;
+        if (package.Mode == "patch" && !IsNextPatch(package))
+        {
+            // Withdrawn, already installed or made for another package: nothing to load any more.
+            entry.SetState("Abgebrochen");
+            Status.Text = L.T("Dieser Patch wird nicht mehr gebraucht.", "This patch is no longer needed.");
+            try { SaveDownloads(); } catch (Exception ex) { Status.Text = ex.Message; }
+            if (activePage == "catalog") RefreshCatalogFromCache();
+            return;
+        }
         bool extracting = false;
         using var cancellation = new CancellationTokenSource();
         entry.Cancellation = cancellation;
@@ -187,18 +199,22 @@ public partial class MainWindow
                 }
             }
             if (source == entry.PartialPath) File.Move(source, entry.FilePath);
-            if (package.Mode == "zip")
+            if (package.Mode is "zip" or "patch")
             {
                 if (package.Checksum.Length != 64) throw new InvalidDataException(L.T("Für die automatische Installation fehlt die Prüfsumme.", "The checksum for automatic installation is missing."));
                 // Only one archive is extracted at a time; further finished downloads wait their turn.
                 if (!extractionGate.Wait(0)) { entry.SetState("Wartet auf Entpacken …"); await extractionGate.WaitAsync(cancellation.Token); }
                 installingPackage = extracting = true;
                 entry.SetState("Entpacke …");
-                string executable = await Task.Run(() => ExtractGame(entry.FilePath, entry.InstallRoot, package));
-                RegisterInstalledPackage(package, executable);
-                ReportInstallation(package.Id, package.Title, package.Version, "DHN-Download");
+                if (package.Mode == "patch") await InstallPatchAsync(entry);
+                else
+                {
+                    string executable = await Task.Run(() => ExtractGame(entry.FilePath, entry.InstallRoot, package));
+                    RegisterInstalledPackage(package, executable);
+                    ReportInstallation(package.Id, package.Title, package.Version, "DHN-Download");
+                    Status.Text = L.T($"{package.Title} wurde installiert.", $"{package.Title} has been installed.");
+                }
                 entry.SetState("Installiert");
-                Status.Text = L.T($"{package.Title} wurde installiert.", $"{package.Title} has been installed.");
             }
             else if (package.Mode == "setup" && package.Checksum.Length == 64)
             {
@@ -215,6 +231,7 @@ public partial class MainWindow
             try { SaveDownloads(); } catch (Exception ex) { Status.Text = ex.Message; }
             if (activePage == "catalog") RefreshCatalogFromCache();
         }
+        if (entry.State == "Installiert") BeginNextPatch(package.Id);
     }
 
     private static Task<string> HashFileAsync(Stream stream, CancellationToken cancellationToken) =>
@@ -269,7 +286,7 @@ public partial class MainWindow
         if (offset != expected) throw new IOException(L.T("Der Download wurde vorzeitig unterbrochen. Du kannst ihn fortsetzen.", "The download stopped early. You can resume it."));
     }
 
-    private static async Task<HttpResponseMessage> OpenDownloadResponseAsync(HttpClient client, Uri endpoint, string cookies, string? etag, long offset, CancellationToken token)
+    internal static async Task<HttpResponseMessage> OpenDownloadResponseAsync(HttpClient client, Uri endpoint, string cookies, string? etag, long offset, CancellationToken token, long? end = null)
     {
         Uri current = endpoint;
         for (int hop = 0; hop < 5; hop++)
@@ -277,9 +294,9 @@ public partial class MainWindow
             using var request = new HttpRequestMessage(HttpMethod.Get, current);
             if (current.IdnHost.Equals(endpoint.IdnHost, StringComparison.OrdinalIgnoreCase)) request.Headers.TryAddWithoutValidation("Cookie", cookies);
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/octet-stream"));
-            if (offset > 0)
+            if (offset > 0 || end != null)
             {
-                request.Headers.Range = new RangeHeaderValue(offset, null);
+                request.Headers.Range = new RangeHeaderValue(offset, end);
                 if (EntityTagHeaderValue.TryParse(etag, out var tag) && !tag.IsWeak) request.Headers.IfRange = new RangeConditionHeaderValue(tag);
             }
             var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
