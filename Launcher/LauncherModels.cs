@@ -64,8 +64,8 @@ internal sealed class DownloadEntry : INotifyPropertyChanged
     }
 }
 internal sealed record DownloadRecord(GamePackage Package, string FilePath, string InstallRoot, string State = "Pausiert", string? ETag = null);
-internal sealed record InstalledGame(string Id, string Title, string Executable, string Version = "", string Checksum = "");
-internal sealed record GamePackage(string Id, string Title, string Version, string Checksum, string StartExe, string Mode, SharePointFile File);
+internal sealed record InstalledGame(string Id, string Title, string Executable, string Version = "", string Checksum = "", string[]? Patches = null);
+internal sealed record GamePackage(string Id, string Title, string Version, string Checksum, string StartExe, string Mode, SharePointFile File, string Folder = "");
 
 // The only place that defines the version is <Version> in DHN.Launcher.csproj.
 internal static class AppVersion

@@ -80,27 +80,8 @@ internal sealed partial class SharePointClient
             var entry = CdKeyEntry.Parse(game.KeyPath, game.KeyName, game.CdKey);
             game = game with { CdKey = entry.Key, KeyPath = entry.Path, KeyName = entry.ValueName };
         }
-        // Read the actual server schema, including columns created by an earlier interrupted save.
-        var fields = await ReadFieldsAsync(list.Api);
-        foreach (var (key, title) in CatalogMetadataFields)
-        {
-            if (FindMetadataField(fields, key) != null) continue;
-            try
-            {
-                // Stable, ASCII title and static name avoid SharePoint generating a different internal field name.
-                await RequestAsync(ListEndpoint(list.Api, "/fields"), "POST",
-                    new { __metadata = new { type = "SP.Field" }, Title = key, StaticName = key, FieldTypeKind = key == "DhnPackagePath" ? 3 : 2, Required = false }, await DigestAsync(list.Api));
-            }
-            catch (SharePointRequestException ex) when (ex.StatusCode == 400)
-            {
-                // A concurrent/partially successful field creation can return 400; recover by reading its real name.
-                fields = await ReadFieldsAsync(list.Api);
-                if (FindMetadataField(fields, key) != null) continue;
-                throw new IOException(L.T($"Die Katalogspalte '{title}' konnte nicht erstellt werden. {ex.Message}", $"The catalog column '{title}' could not be created. {ex.Message}"), ex);
-            }
-            fields = await ReadFieldsAsync(list.Api);
-        }
-        list = list with { Fields = fields };
+        list = await EnsureMetadataFieldsAsync(list);
+        var fields = list.Fields;
         var values = new Dictionary<string, object> { ["Title"] = game.Title.Trim() };
         foreach (var (key, value) in new[] { ("DhnStartExe", game.StartExe), ("DhnCover", game.Cover), ("DhnInstallMode", game.InstallMode), ("DhnPackagePath", game.Download), ("DhnCoverFit", game.CoverFit), ("DhnCdKey", game.CdKey), ("DhnKeyPath", game.KeyPath), ("DhnKeyName", game.KeyName) })
         {
@@ -127,6 +108,40 @@ internal sealed partial class SharePointClient
         else Set("Download", null!);
         try { await WriteItemAsync(list, item, values); }
         catch (SharePointRequestException ex) { throw new IOException(L.T($"Der Spieleintrag konnte nicht gespeichert werden. {ex.Message}", $"The game entry could not be saved. {ex.Message}"), ex); }
+    }
+
+    // Reads the actual server schema, including columns created by an earlier interrupted save, and adds missing columns.
+    private async Task<SharePointList> EnsureMetadataFieldsAsync(SharePointList list)
+    {
+        var fields = await ReadFieldsAsync(list.Api);
+        foreach (var (key, title) in CatalogMetadataFields)
+        {
+            if (FindMetadataField(fields, key) != null) continue;
+            try
+            {
+                // Stable, ASCII title and static name avoid SharePoint generating a different internal field name.
+                await RequestAsync(ListEndpoint(list.Api, "/fields"), "POST",
+                    new { __metadata = new { type = "SP.Field" }, Title = key, StaticName = key, FieldTypeKind = key is "DhnPackagePath" or "DhnPatches" ? 3 : 2, Required = false }, await DigestAsync(list.Api));
+            }
+            catch (SharePointRequestException ex) when (ex.StatusCode == 400)
+            {
+                // A concurrent/partially successful field creation can return 400; recover by reading its real name.
+                fields = await ReadFieldsAsync(list.Api);
+                if (FindMetadataField(fields, key) != null) continue;
+                throw new IOException(L.T($"Die Katalogspalte '{title}' konnte nicht erstellt werden. {ex.Message}", $"The catalog column '{title}' could not be created. {ex.Message}"), ex);
+            }
+            fields = await ReadFieldsAsync(list.Api);
+        }
+        return list with { Fields = fields };
+    }
+
+    public async Task SavePatchesAsync(SharePointList list, SharePointItem item, IReadOnlyList<GamePatch> patches)
+    {
+        string text = GamePatch.Serialize(patches);
+        var extended = await EnsureMetadataFieldsAsync(list);
+        var field = FindMetadataField(extended.Fields, "DhnPatches")!;
+        if (field.Type != "Note") throw new InvalidDataException(L.T($"Die Katalogspalte {field.Title} hat einen unerwarteten Typ.", $"The catalog column {field.Title} has an unexpected type."));
+        await WriteItemAsync(extended, item, new Dictionary<string, object> { [field.Name] = text });
     }
 
     public async Task RecycleItemAsync(SharePointList list, SharePointItem item)
@@ -156,6 +171,9 @@ internal sealed partial class SharePointClient
 
     public Task<UploadedFile> UploadFileAsync(string listUrl, string libraryUrl, string localPath, IProgress<double> progress, CancellationToken cancellationToken) =>
         UploadToFolderAsync(listUrl, FolderPath(libraryUrl, listUrl), localPath, progress, cancellationToken, overwrite: false);
+
+    public Task<UploadedFile> UploadPatchAsync(string listUrl, string libraryUrl, string localPath, IProgress<double> progress, CancellationToken cancellationToken) =>
+        UploadToFolderAsync(listUrl, FolderPath(libraryUrl, listUrl), localPath, progress, cancellationToken, overwrite: true);
 
     // Chunked upload into a folder of the workspace. Large files are staged under a temporary name and moved
     // into place at the end, so an interrupted upload never leaves a half-written file under the real name.

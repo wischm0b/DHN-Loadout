@@ -166,7 +166,7 @@ internal sealed partial class SharePointClient(CoreWebView2 browser)
     }
 
     private static readonly (string Key, string Title)[] CatalogMetadataFields =
-        { ("DhnStartExe", "Start-EXE"), ("DhnCover", "DHN Cover"), ("DhnInstallMode", "Installationsart"), ("DhnPackagePath", "DHN Paketpfad"), ("DhnCoverFit", "DHN Bildausschnitt"), ("DhnCdKey", "DHN CD-Key"), ("DhnKeyPath", "DHN Registry-Pfad"), ("DhnKeyName", "DHN Registry-Wert") };
+        { ("DhnStartExe", "Start-EXE"), ("DhnCover", "DHN Cover"), ("DhnInstallMode", "Installationsart"), ("DhnPackagePath", "DHN Paketpfad"), ("DhnCoverFit", "DHN Bildausschnitt"), ("DhnCdKey", "DHN CD-Key"), ("DhnKeyPath", "DHN Registry-Pfad"), ("DhnKeyName", "DHN Registry-Wert"), ("DhnPatches", "DHN Patches") };
 
     private static SharePointField? FindMetadataField(IReadOnlyList<SharePointField> fields, string key)
     {
