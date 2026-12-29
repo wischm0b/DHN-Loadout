@@ -286,7 +286,7 @@ public partial class MainWindow
         if (offset != expected) throw new IOException(L.T("Der Download wurde vorzeitig unterbrochen. Du kannst ihn fortsetzen.", "The download stopped early. You can resume it."));
     }
 
-    private static async Task<HttpResponseMessage> OpenDownloadResponseAsync(HttpClient client, Uri endpoint, string cookies, string? etag, long offset, CancellationToken token)
+    internal static async Task<HttpResponseMessage> OpenDownloadResponseAsync(HttpClient client, Uri endpoint, string cookies, string? etag, long offset, CancellationToken token, long? end = null)
     {
         Uri current = endpoint;
         for (int hop = 0; hop < 5; hop++)
@@ -294,9 +294,9 @@ public partial class MainWindow
             using var request = new HttpRequestMessage(HttpMethod.Get, current);
             if (current.IdnHost.Equals(endpoint.IdnHost, StringComparison.OrdinalIgnoreCase)) request.Headers.TryAddWithoutValidation("Cookie", cookies);
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/octet-stream"));
-            if (offset > 0)
+            if (offset > 0 || end != null)
             {
-                request.Headers.Range = new RangeHeaderValue(offset, null);
+                request.Headers.Range = new RangeHeaderValue(offset, end);
                 if (EntityTagHeaderValue.TryParse(etag, out var tag) && !tag.IsWeak) request.Headers.IfRange = new RangeConditionHeaderValue(tag);
             }
             var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);

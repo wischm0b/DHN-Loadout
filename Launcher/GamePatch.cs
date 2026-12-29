@@ -9,7 +9,7 @@ namespace DHN.Launcher;
 internal sealed record GamePatch(string Version, string Checksum, string BaseChecksum, string Folder, string FileName)
 {
     public const string BackupFolder = "_DHN-Backup";
-    private const string StagingPrefix = ".dhn-patch-";
+    public const string StagingPrefix = ".dhn-patch-";
 
     private static readonly System.Text.RegularExpressions.Regex FilePattern = new(@"^DHN-Patch-[0-9A-Fa-f]{12}-.+\.zip$");
     public static bool IsPatchFile(string name) => FilePattern.IsMatch(name);

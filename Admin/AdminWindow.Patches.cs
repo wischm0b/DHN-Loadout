@@ -16,12 +16,12 @@ public partial class AdminWindow
     // not from the unsaved form above.
     private void AddPatchCard(SharePointList list, IReadOnlyList<SharePointFile> allFiles, ComboBox selected)
     {
-        var card = Card(L.T("Patch verteilen", "Distribute a patch"), L.T("ZIP nur mit den geänderten Dateien. Der Launcher kopiert sie in das installierte Spiel und sichert ersetzte Dateien.", "A ZIP with only the changed files. The launcher copies them into the installed game and keeps replaced files."));
+        var card = Card(L.T("Patch verteilen", "Distribute a patch"), L.T("Ändere die Dateien in deinem installierten Spiel. Der Vergleich findet die Unterschiede zum verteilten Paket, und der Launcher bringt sie zu allen anderen.", "Change the files in your installed game. The comparison finds the differences from the published package, and the launcher brings them to everyone else."));
         var overview = Label("", 14, Accent); card.Children.Add(overview);
         var form = new StackPanel(); card.Children.Add(form);
-        string archive = ""; string[] files = Array.Empty<string>();
+        string archive = ""; var picks = new List<(CheckBox Box, ChangedFile File)>(); string[] files = Array.Empty<string>();
         InstalledGame? local = null;
-        TextBox version = null!; ComboBox target = null!; TextBlock preview = null!; StackPanel details = null!; Button remove = null!;
+        TextBox version = null!; ComboBox target = null!; StackPanel zipOptions = null!, changeList = null!; TextBlock preview = null!; StackPanel details = null!; Button remove = null!;
 
         SharePointItem? Game() => selected.SelectedItem as SharePointItem;
         string Checksum(SharePointItem item) => SharePointClient.Value(item, list, "SHA256");
@@ -51,9 +51,44 @@ public partial class AdminWindow
             preview.Text = string.Join("\n", lines);
         }
 
+        // One checkbox per file, grouped by folder. With very many files only the folders can be chosen.
+        void ShowChanges(IReadOnlyList<ChangedFile> changes)
+        {
+            zipOptions.Visibility = Visibility.Collapsed; details.Visibility = Visibility.Visible;
+            var total = Label("", 14, Accent);
+            void Count()
+            {
+                var chosen = picks.Where(pick => pick.Box.IsChecked == true).ToArray();
+                total.Text = L.T($"Ausgewählt: {chosen.Length} Datei(en), {MainWindow.FormatSize(chosen.Sum(pick => pick.File.Length))} vor dem Packen", $"Selected: {chosen.Length} file(s), {MainWindow.FormatSize(chosen.Sum(pick => pick.File.Length))} before packing");
+            }
+            void Group(string caption, IEnumerable<ChangedFile> files, bool selected)
+            {
+                var folders = files.GroupBy(file => file.Path.Contains('/') ? file.Path[..file.Path.LastIndexOf('/')] : "", StringComparer.OrdinalIgnoreCase).ToArray();
+                if (folders.Length == 0) return;
+                changeList.Children.Add(Label(caption, 15, null, true));
+                foreach (var folder in folders)
+                {
+                    var members = folder.ToArray();
+                    var all = new CheckBox { IsChecked = selected, Foreground = Accent, Margin = new Thickness(0, 4, 0, 4), Content = $"{(folder.Key.Length == 0 ? L.T("Spielordner", "Game folder") : folder.Key)}  ·  {members.Length} {L.T("Datei(en)", "file(s)")}  ·  {MainWindow.FormatSize(members.Sum(file => file.Length))}" };
+                    changeList.Children.Add(all);
+                    var boxes = members.Select(file => new CheckBox { IsChecked = selected, Foreground = System.Windows.Media.Brushes.WhiteSmoke, Margin = new Thickness(24, 2, 0, 2), Content = new TextBlock { Text = $"{file.Path[(file.Path.LastIndexOf('/') + 1)..]}  ·  {(file.IsNew ? L.T("neu", "new") : L.T("geändert", "changed"))}  ·  {MainWindow.FormatSize(file.Length)}" } }).ToArray();
+                    for (int i = 0; i < members.Length; i++)
+                    {
+                        picks.Add((boxes[i], members[i]));
+                        boxes[i].Click += (_, _) => { all.IsChecked = boxes.Any(box => box.IsChecked == true); Count(); };
+                        if (changes.Count <= 300) changeList.Children.Add(boxes[i]);
+                    }
+                    all.Click += (_, _) => { foreach (var box in boxes) box.IsChecked = all.IsChecked; Count(); };
+                }
+            }
+            Group(L.T("Diese Änderungen kommen in den Patch", "These changes go into the patch"), changes.Where(change => !change.Personal), true);
+            Group(L.T("Persönlich oder vom Spiel erzeugt, deshalb nicht ausgewählt", "Personal or created by the game, so not selected"), changes.Where(change => change.Personal), false);
+            changeList.Children.Add(total); Count();
+        }
+
         void Reset()
         {
-            archive = ""; files = Array.Empty<string>(); local = null;
+            archive = ""; files = Array.Empty<string>(); local = null; picks.Clear(); changeList.Children.Clear();
             version.Clear(); target.ItemsSource = null; preview.Text = ""; details.Visibility = Visibility.Collapsed;
             var item = Game();
             var patches = item == null ? Array.Empty<GamePatch>() : Current(item);
@@ -65,7 +100,33 @@ public partial class AdminWindow
                 : L.T($"{item.Title}: Grundversion {SharePointClient.Value(item, list, "Version")}, Patches: ", $"{item.Title}: base version {SharePointClient.Value(item, list, "Version")}, patches: ") + string.Join(", ", patches.Select(patch => patch.Version));
         }
 
-        Button(form, L.T("PATCH-ZIP AUSWÄHLEN", "CHOOSE PATCH ZIP"), async (_, _) =>
+        Button(form, L.T("ÄNDERUNGEN SUCHEN", "FIND CHANGES"), async (_, _) =>
+        {
+            if (Game() is not { } item) return;
+            await RunAsync(async () =>
+            {
+                var installed = FindLocalInstallation(MainWindow.CatalogGameIdFor(list.Api, item.Id), Checksum(item)) ??
+                    throw new InvalidDataException(L.T("Installiere das aktuelle Spielpaket zuerst über den Launcher auf diesem PC. Damit wird verglichen.", "First install the current game package on this PC with the launcher. It is used for the comparison."));
+                string link = SharePointClient.DownloadLink(item, list); var patches = Current(item);
+                var package = allFiles.FirstOrDefault(file => FileLinkOf(file) == link) ?? throw new InvalidDataException(L.T("Das Spielpaket fehlt im Spieleordner.", "The game package is missing in the games folder."));
+                Status.Text = L.T("Vergleiche mit dem verteilten Paket …", "Comparing with the published package …");
+                var contents = await ReadRemoteContentsAsync(package);
+                var published = new List<(GamePatch, PackageFile[])>();
+                foreach (var patch in patches)
+                    published.Add((patch, await ReadRemoteContentsAsync(allFiles.FirstOrDefault(file => file.Name == patch.FileName) ?? throw new InvalidDataException(L.T($"Die Datei zu Patch {patch.Version} fehlt im Spieleordner.", $"The file for patch {patch.Version} is missing in the games folder.")))));
+                IProgress<string> progress = new Progress<string>(path => Status.Text = L.T("Prüfe ", "Checking ") + path);
+                string start = StartExe(item);
+                var result = await Task.Run(() => GamePatchDiff.Compare(installed.Executable, start, contents, published, progress.Report));
+                if (!ReferenceEquals(Game(), item)) return;
+                Reset();
+                string behind = result.Outdated == 0 ? "" : L.T($" {result.Outdated} Datei(en) sind bei dir älter als der letzte Patch und wurden weggelassen. Klick im Launcher auf „Aktualisieren“.", $" {result.Outdated} file(s) on this PC are older than the last patch and were left out. Click “Update” in the launcher.");
+                if (result.Changes.Count == 0) { Status.Text = L.T("Keine Änderungen: Dein installiertes Spiel entspricht dem verteilten Stand.", "No changes: your installed game matches the published state.") + behind; return; }
+                ShowChanges(result.Changes);
+                version.Text = GamePatchDiff.SuggestVersion(SharePointClient.Value(item, list, "Version"), patches);
+                Status.Text = L.T($"{result.Changes.Count} geänderte oder neue Datei(en) gefunden.", $"{result.Changes.Count} changed or new file(s) found.") + behind;
+            });
+        });
+        Button(form, L.T("FERTIGES PATCH-ZIP VERWENDEN", "USE A FINISHED PATCH ZIP"), async (_, _) =>
         {
             if (Game() is not { } item) return;
             var dialog = new OpenFileDialog { Filter = L.T("Patch-ZIP (*.zip)|*.zip", "Patch ZIP (*.zip)|*.zip"), CheckFileExists = true, Title = L.T("ZIP mit den geänderten Dateien auswählen", "Choose the ZIP with the changed files") };
@@ -74,7 +135,8 @@ public partial class AdminWindow
             {
                 string[] found = await Task.Run(() => { using var zip = ZipFile.OpenRead(dialog.FileName); return GamePatch.ReadFiles(zip); });
                 if (!ReferenceEquals(Game(), item)) return;
-                archive = dialog.FileName; files = found; local = FindLocalInstallation(SharePointClientGameId(list, item), Checksum(item));
+                Reset();
+                archive = dialog.FileName; files = found; local = FindLocalInstallation(MainWindow.CatalogGameIdFor(list.Api, item.Id), Checksum(item));
                 string start = StartExe(item); string[] folders = GamePatch.StartFolders(start);
                 var choices = Enumerable.Range(0, folders.Length + 1).Select(count => string.Join("/", folders.Take(count)))
                     .Select(folder => new PatchTarget(folder, folder.Length == 0 ? L.T("Oberste Ebene des Spielpakets", "Top level of the game package") : folder)).ToArray();
@@ -85,26 +147,33 @@ public partial class AdminWindow
                 target.SelectedItem = choices.Length == 1 || Hits(start, best.Folder) > 0 ? best
                     : files.All(file => file.Replace('\\', '/').StartsWith(folders[0] + "/", StringComparison.OrdinalIgnoreCase)) ? choices[0]
                     : files.Contains(exeName, StringComparer.OrdinalIgnoreCase) ? choices[choices.Length - 1] : null;
-                details.Visibility = Visibility.Visible;
+                zipOptions.Visibility = details.Visibility = Visibility.Visible;
+                version.Text = GamePatchDiff.SuggestVersion(SharePointClient.Value(item, list, "Version"), Current(item));
                 ShowPreview();
                 Status.Text = L.T($"Patch gelesen: {files.Length} Datei(en).", $"Patch read: {files.Length} file(s).");
             });
         }, true);
         details = new StackPanel { Visibility = Visibility.Collapsed }; form.Children.Add(details);
-        target = Select(details, L.T("Wohin gehören die Dateien aus dem ZIP?", "Where do the files from the ZIP belong?"), Array.Empty<PatchTarget>(), "Label");
+        changeList = new StackPanel(); details.Children.Add(changeList);
+        zipOptions = new StackPanel(); details.Children.Add(zipOptions);
+        target = Select(zipOptions, L.T("Wohin gehören die Dateien aus dem ZIP?", "Where do the files from the ZIP belong?"), Array.Empty<PatchTarget>(), "Label");
         target.SelectionChanged += (_, _) => ShowPreview();
-        preview = Label("", 13, Muted); details.Children.Add(preview);
+        preview = Label("", 13, Muted); zipOptions.Children.Add(preview);
         version = Field(details, L.T("Neue Version nach dem Patch (z. B. 1.1)", "New version after the patch (e.g. 1.1)"));
         var bar = new ProgressBar { Height = 10, Minimum = 0, Maximum = 100, Foreground = Accent, Margin = new Thickness(0, 12, 0, 12) }; details.Children.Add(bar);
         Button(details, L.T("PATCH VERÖFFENTLICHEN", "PUBLISH PATCH"), async (_, _) =>
         {
-            if (Game() is not { } item || archive.Length == 0) return;
-            if (target.SelectedItem is not PatchTarget choice) { Status.Text = L.T("Wähle zuerst den Zielordner.", "Choose the target folder first."); return; }
+            if (Game() is not { } item) return;
+            var chosen = picks.Where(pick => pick.Box.IsChecked == true).Select(pick => pick.File).ToArray();
+            if (archive.Length == 0 && chosen.Length == 0) { Status.Text = L.T("Wähle mindestens eine Datei aus.", "Select at least one file."); return; }
+            string folder = "";
+            if (archive.Length != 0 && target.SelectedItem is PatchTarget choice) folder = choice.Folder;
+            else if (archive.Length != 0) { Status.Text = L.T("Wähle zuerst den Zielordner.", "Choose the target folder first."); return; }
             string name = version.Text.Trim(); var existing = Current(item);
             if (name.Length is 0 or > 40) { Status.Text = L.T("Gib die neue Version ein (höchstens 40 Zeichen).", "Enter the new version (at most 40 characters)."); return; }
             if (name.Equals(SharePointClient.Value(item, list, "Version"), StringComparison.OrdinalIgnoreCase) || existing.Any(patch => patch.Version.Equals(name, StringComparison.OrdinalIgnoreCase)))
             { Status.Text = L.T("Diese Version gibt es schon. Gib eine neue ein.", "This version already exists. Enter a new one."); return; }
-            if (!Confirm(L.T($"Patch {name} für {item.Title} mit {files.Length} Datei(en) an alle verteilen?", $"Distribute patch {name} for {item.Title} with {files.Length} file(s) to everyone?"))) return;
+            if (!Confirm(L.T($"Patch {name} für {item.Title} mit {(archive.Length != 0 ? files.Length : chosen.Length)} Datei(en) an alle verteilen?", $"Distribute patch {name} for {item.Title} with {(archive.Length != 0 ? files.Length : chosen.Length)} file(s) to everyone?"))) return;
             string source = archive;
             await RunAsync(async () =>
             {
@@ -113,18 +182,19 @@ public partial class AdminWindow
                 try
                 {
                     Directory.CreateDirectory(scratchFolder);
+                    if (source.Length == 0) Status.Text = L.T("Packe die geänderten Dateien …", "Packing the changed files …");
                     string copy = Path.Combine(scratchFolder, "patch.zip");
                     // Hash and upload the same private copy, so a change to the chosen file cannot slip in between.
-                    string hash = await Task.Run(() => { File.Copy(source, copy); using var stream = File.OpenRead(copy); return Compat.ToHex(Compat.Sha256(stream)); });
+                    string hash = await Task.Run(() => { if (source.Length != 0) File.Copy(source, copy); else GamePatchDiff.Pack(chosen, copy); using var stream = File.OpenRead(copy); return Compat.ToHex(Compat.Sha256(stream)); });
                     if (existing.Any(patch => patch.Checksum.Equals(hash, StringComparison.OrdinalIgnoreCase))) throw new InvalidDataException(L.T("Genau dieses ZIP ist schon als Patch veröffentlicht.", "Exactly this ZIP is already published as a patch."));
-                    string title = new(Path.GetFileNameWithoutExtension(source).Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' or '.' or ' ' ? c : '_').ToArray());
+                    string title = new((source.Length != 0 ? Path.GetFileNameWithoutExtension(source) : item.Title + " " + name).Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' or '.' or ' ' ? c : '_').ToArray());
                     if (title.Length > 60) title = title[..60];
                     string upload = Path.Combine(scratchFolder, "DHN-Patch-" + hash[..12] + "-" + title.Trim() + ".zip");
                     File.Move(copy, upload);
                     // An earlier attempt may have uploaded the file without reaching the catalog. The name contains the
                     // checksum, so the same content can be written again.
                     var result = await client!.UploadPatchAsync(config.VotesUrl, config.LibraryUrl, upload, new Progress<double>(value => { bar.Value = value; Status.Text = $"Upload {value:F0} %"; }), cancellation.Token);
-                    var patch = new GamePatch(name, result.Checksum, Checksum(item), choice.Folder, result.File.Name);
+                    var patch = new GamePatch(name, result.Checksum, Checksum(item), folder, result.File.Name);
                     await client.SavePatchesAsync(list, item, existing.Append(patch).ToArray());
                     await LoadPageAsync("games"); Status.Text = L.T($"Patch {name} für {item.Title} ist veröffentlicht.", $"Patch {name} for {item.Title} is published.");
                 }
@@ -152,7 +222,32 @@ public partial class AdminWindow
         Reset();
     }
 
-    private static string SharePointClientGameId(SharePointList list, SharePointItem item) => MainWindow.CatalogGameIdFor(list.Api, item.Id);
+    private string FileLinkOf(SharePointFile file) => SharePointClient.FileLink(config.LibraryUrl, file);
+
+    // Reads only the table of contents at the end of a ZIP on OneDrive.
+    private async Task<PackageFile[]> ReadRemoteContentsAsync(SharePointFile file)
+    {
+        if (!file.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException(L.T("Der Vergleich geht nur mit ZIP-Paketen.", "The comparison only works with ZIP packages."));
+        var endpoint = SharePointClient.DownloadContentUrl(config.VotesUrl, file);
+        if (!trusted.AllowsDownload(endpoint.AbsoluteUri) || endpoint.IdnHost != new Uri(config.LibraryUrl).IdnHost) throw new InvalidDataException(L.T("Die Datei liegt außerhalb des DHN-Workspaces.", "The file is outside the DHN workspace."));
+        var cookies = await Browser.CoreWebView2.CookieManager.GetCookiesAsync(endpoint.AbsoluteUri);
+        string header = string.Join("; ", cookies.Select(cookie => cookie.Name + "=" + cookie.Value));
+        return await Task.Run(() =>
+        {
+            using var handler = new System.Net.Http.HttpClientHandler { AllowAutoRedirect = false, UseCookies = false };
+            using var http = new System.Net.Http.HttpClient(handler) { Timeout = TimeSpan.FromSeconds(60) };
+            byte[] Fetch(long offset, int count)
+            {
+                using var response = MainWindow.OpenDownloadResponseAsync(http, endpoint, header, null, offset, CancellationToken.None, offset + count - 1).GetAwaiter().GetResult();
+                bool whole = response.StatusCode == System.Net.HttpStatusCode.OK && offset == 0 && count == file.Length && response.Content.Headers.ContentLength == file.Length;
+                if ((response.StatusCode != System.Net.HttpStatusCode.PartialContent || response.Content.Headers.ContentRange?.From != offset) && !whole)
+                    throw new IOException(L.T($"Das Paket auf OneDrive konnte nicht gelesen werden (HTTP {(int)response.StatusCode}). Nimm stattdessen ein fertiges Patch-ZIP.", $"The package on OneDrive could not be read (HTTP {(int)response.StatusCode}). Use a finished patch ZIP instead."));
+                return response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+            }
+            using var stream = new BlockStream(file.Length, Fetch);
+            return GamePatchDiff.ReadContents(stream);
+        });
+    }
 
     private InstalledGame? FindLocalInstallation(string gameId, string checksum)
     {
