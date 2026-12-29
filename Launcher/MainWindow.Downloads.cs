@@ -174,11 +174,12 @@ public partial class MainWindow
                 var cookies = await Browser.CoreWebView2.CookieManager.GetCookiesAsync(endpoint.AbsoluteUri);
                 string cookieHeader = string.Join("; ", cookies.Select(cookie => cookie.Name + "=" + cookie.Value));
                 if (cookieHeader.Length == 0) throw new UnauthorizedAccessException(L.T("Microsoft-Anmeldung fehlt. Bitte beim Workspace anmelden.", "Microsoft sign-in missing. Please sign in to the workspace."));
+                var resume = SharePointClient.DownloadUrl(configuration.VotesUrl, package.File);
                 var progress = new Progress<long>(received => { entry.Update(received, "Lädt …"); UpdateDownloadBar(); });
                 for (int attempt = 0; ; attempt++)
                 {
                     // The transfer loop runs on the thread pool; progress is marshalled back to the window by Progress<T>.
-                    try { await Task.Run(() => DownloadFileAsync(endpoint, cookieHeader, entry, progress, cancellation.Token)); break; }
+                    try { await Task.Run(() => DownloadFileAsync(endpoint, resume, cookieHeader, entry, progress, cancellation.Token)); break; }
                     catch (Exception ex) when (attempt < 2 && !cancellation.IsCancellationRequested && ex is IOException or HttpRequestException or OperationCanceledException)
                     { Status.Text = L.T("Verbindung unterbrochen. Der Download wird automatisch fortgesetzt …", "Connection lost. The download resumes automatically …"); await Task.Delay(TimeSpan.FromSeconds(2 * (attempt + 1)), cancellation.Token); }
                 }
@@ -237,7 +238,7 @@ public partial class MainWindow
     private static Task<string> HashFileAsync(Stream stream, CancellationToken cancellationToken) =>
         Task.Run(async () => Compat.ToHex(await Compat.Sha256Async(stream, cancellationToken)), cancellationToken);
 
-    private static async Task DownloadFileAsync(Uri endpoint, string cookieHeader, DownloadEntry entry, IProgress<long> progress, CancellationToken cancellationToken)
+    private static async Task DownloadFileAsync(Uri endpoint, Uri resume, string cookieHeader, DownloadEntry entry, IProgress<long> progress, CancellationToken cancellationToken)
     {
         long offset = File.Exists(entry.PartialPath) ? new FileInfo(entry.PartialPath).Length : 0;
         long expected = entry.Package.File.Length;
@@ -247,7 +248,16 @@ public partial class MainWindow
         using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(60));
-        using var response = await OpenDownloadResponseAsync(http, endpoint, cookieHeader, entry.ETag, offset, timeout.Token);
+        // The REST address ignores byte ranges, so continue through download.aspx. Only with a checksum, because the
+        // two addresses report different ETags; without a proper partial answer the download starts over as before.
+        HttpResponseMessage? partial = null;
+        if (offset > 0 && entry.Package.Checksum.Length == 64)
+        {
+            try { partial = await OpenDownloadResponseAsync(http, resume, cookieHeader, null, offset, timeout.Token); }
+            catch (Exception ex) when (ex is IOException or HttpRequestException or UnauthorizedAccessException) { }
+            if (partial != null && (partial.StatusCode != HttpStatusCode.PartialContent || partial.Content.Headers.ContentRange?.From != offset || partial.Content.Headers.ContentRange?.Length != expected)) { partial.Dispose(); partial = null; }
+        }
+        using var response = partial ?? await OpenDownloadResponseAsync(http, endpoint, cookieHeader, entry.ETag, offset, timeout.Token);
         if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden || (int)response.StatusCode is >= 300 and < 400)
             throw new UnauthorizedAccessException(L.T("Microsoft-Sitzung abgelaufen oder Download nicht freigegeben. Melde dich erneut an und setze den Download fort.", "Microsoft session expired or download not allowed. Sign in again and resume the download."));
         response.EnsureSuccessStatusCode();
