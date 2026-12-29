@@ -251,8 +251,6 @@ public partial class MainWindow
 
     internal static string FormatSize(long bytes) => bytes >= 1_000_000_000 ? $"{bytes / 1e9:0.0} GB" : $"{Math.Max(1, bytes / 1_000_000)} MB";
 
-    private const double TileWidth = 365, TileGap = 12;
-
     private static Button Action(string caption) => new() { Content = caption, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 10, 8, 0) };
 
     private void RefreshCatalogFromCache()
@@ -263,17 +261,24 @@ public partial class MainWindow
         var installedOnly = new CheckBox { Content = L.T("Nur installierte Spiele", "Installed games only"), IsChecked = onlyInstalled, Foreground = Accent, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) };
         DockPanel.SetDock(installedOnly, Dock.Right); header.Children.Add(installedOnly);
         var search = new TextBox { Text = catalogSearch, ToolTip = L.T("Spiele suchen", "Search games") }; header.Children.Add(WithPlaceholder(search, L.T("Spiele suchen", "Search games"), new Thickness(0))); NativeContent.Children.Add(header);
-        var tiles = new WrapPanel { Margin = new Thickness(0, 0, -TileGap, 0) }; NativeContent.Children.Add(tiles);
-        // The search row ends exactly at the right edge of the rightmost tile.
-        void FitHeader()
+        var tiles = new WrapPanel { Margin = new Thickness(0, 0, -TileLayout.Gap, 0) }; NativeContent.Children.Add(tiles);
+        // Tiles fill the row; the search row ends exactly at the right edge of the rightmost tile.
+        void FitTiles()
         {
-            int columns = Math.Max(1, (int)((tiles.ActualWidth + 0.5) / (TileWidth + TileGap)));
-            int shown = tiles.Children.OfType<Border>().Count();
-            int used = shown == 0 ? columns : Math.Min(columns, shown);
-            header.Width = Math.Max(360, used * (TileWidth + TileGap) - TileGap);
+            // Panel width without border, padding and margin, and always without the scroll bar (62 in total). Measuring the
+            // tile area itself could flicker: larger tiles show the scroll bar, which would make them smaller again.
+            var (columns, width) = TileLayout.Fit(NativePanel.ActualWidth > 0 ? NativePanel.ActualWidth - 62 : 0);
+            var shown = tiles.Children.OfType<Border>().ToArray();
+            foreach (var tile in shown)
+            {
+                tile.Width = width;
+                if (tile.Child is StackPanel { Children: { Count: > 0 } parts } && parts[0] is Grid hero) hero.Height = TileLayout.CoverHeight(width);
+            }
+            int used = shown.Length == 0 ? columns : Math.Min(columns, shown.Length);
+            header.Width = used * (width + TileLayout.Gap) - TileLayout.Gap;
         }
-        tiles.SizeChanged += (_, _) => FitHeader();
-        void Render() { catalogSearch = search.Text; onlyInstalled = installedOnly.IsChecked == true; RenderCatalogTiles(tiles); FitHeader(); }
+        tiles.SizeChanged += (_, _) => FitTiles();
+        void Render() { catalogSearch = search.Text; onlyInstalled = installedOnly.IsChecked == true; RenderCatalogTiles(tiles); FitTiles(); }
         search.TextChanged += (_, _) => Render(); installedOnly.Checked += (_, _) => Render(); installedOnly.Unchecked += (_, _) => Render(); Render();
     }
 
@@ -434,7 +439,7 @@ public partial class MainWindow
         var heading = Label(title, 20, null, true); heading.Margin = new Thickness(0, 10, 0, 2);
         if (!string.IsNullOrWhiteSpace(version)) heading.Inlines.Add(new System.Windows.Documents.Run($" ({version})") { FontSize = 12, Foreground = Muted, FontWeight = FontWeights.Normal });
         card.Children.Add(heading);
-        target.Children.Add(new Border { Width = TileWidth, Margin = new Thickness(0, 0, TileGap, 14), Padding = new Thickness(12), CornerRadius = new CornerRadius(24), Background = new LinearGradientBrush(Color.FromRgb(26, 26, 48), Color.FromRgb(16, 22, 37), 95), BorderBrush = new LinearGradientBrush(Color.FromRgb(96, 62, 156), Color.FromRgb(36, 80, 107), 45), BorderThickness = new Thickness(1), Child = card });
+        target.Children.Add(new Border { Width = TileLayout.MinWidth, Margin = new Thickness(0, 0, TileLayout.Gap, 14), Padding = new Thickness(12), CornerRadius = new CornerRadius(24), Background = new LinearGradientBrush(Color.FromRgb(26, 26, 48), Color.FromRgb(16, 22, 37), 95), BorderBrush = new LinearGradientBrush(Color.FromRgb(96, 62, 156), Color.FromRgb(36, 80, 107), 45), BorderThickness = new Thickness(1), Child = card });
         return card;
     }
 
@@ -450,7 +455,7 @@ public partial class MainWindow
             else return;
             if (render != catalogRender) return;
             using var stream = new MemoryStream(bytes); var bitmap = new BitmapImage(); bitmap.BeginInit(); bitmap.CacheOption = BitmapCacheOption.OnLoad;
-            bitmap.DecodePixelWidth = 640; bitmap.StreamSource = stream; bitmap.EndInit(); bitmap.Freeze(); image.Source = bitmap;
+            bitmap.DecodePixelWidth = 960; bitmap.StreamSource = stream; bitmap.EndInit(); bitmap.Freeze(); image.Source = bitmap;
         }
         catch { }
     }

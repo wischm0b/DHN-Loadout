@@ -41,6 +41,7 @@ public partial class MainWindow : Window
         InstalledList.ItemsSource = installedGames;
         Loaded += Window_Loaded;
         Closing += Window_Closing;
+        RememberPlacement();
     }
 
     private async void Window_Loaded(object sender, RoutedEventArgs e)
