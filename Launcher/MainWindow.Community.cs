@@ -34,25 +34,29 @@ public partial class MainWindow
         ChatBadge.Visibility = Visibility.Collapsed;
     }
 
-    // Every 45 seconds outside the chat: count messages from others that arrived since the chat was last open.
+    // Every 30 seconds outside the chat: count messages from others that arrived since the chat was last open.
     private void StartUnreadPolling()
     {
         if (unreadTimer != null) return;
-        unreadTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(45) };
-        unreadTimer.Tick += async (_, _) => { await CheckUnreadChatAsync(); await CheckUploadRequestsAsync(); };
+        unreadTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+        unreadTimer.Tick += async (_, _) => { await CheckUnreadChatAsync(); await CheckNewVotesAsync(); await CheckUploadRequestsAsync(); };
         unreadTimer.Start();
         Closed += (_, _) => unreadTimer.Stop();
+        StartNotifications();
         _ = CheckUnreadChatAsync();
+        _ = CheckNewVotesAsync();
         _ = CheckUploadRequestsAsync();
     }
 
     private async Task CheckUnreadChatAsync()
     {
-        if (unreadChecking || activePage == "chat" || !workspaceAuthenticated || workspaceClient == null) return;
+        // An open chat polls by itself, except while the window is minimized.
+        if (unreadChecking || (activePage == "chat" && WindowState != WindowState.Minimized) || !workspaceAuthenticated || workspaceClient == null) return;
         unreadChecking = true;
         try
         {
             int seen = LastSeenChatId();
+            myAccountId ??= await workspaceClient.ReadCurrentUserIdAsync(configuration.VotesUrl);
             var fresh = await workspaceClient.ReadEntriesAsync(CommunityUrl(CommunityKind.Chat), CommunityKind.Chat, 100, seen);
             int unread = fresh.Count(entry => entry.AuthorId != myAccountId);
             if (seen == 0 && fresh.Count != 0)
@@ -62,6 +66,7 @@ public partial class MainWindow
                 System.IO.File.WriteAllText(ChatSeenPath, fresh.Max(entry => entry.Id).ToString());
                 unread = 0;
             }
+            NotifyChatMessages(fresh);
             if (activePage == "chat") return;
             ChatBadgeText.Text = unread > 99 ? "99+" : unread.ToString();
             ChatBadge.Visibility = unread > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -169,6 +174,9 @@ public partial class MainWindow
             var fresh = await workspaceClient.ReadEntriesAsync(CommunityUrl(CommunityKind.Chat), CommunityKind.Chat, 100, last);
             if (fresh.Count != 0 && activePage == "chat")
             {
+                myAccountId ??= await workspaceClient.ReadCurrentUserIdAsync(configuration.VotesUrl);
+                if (activePage != "chat") return;
+                NotifyChatMessages(fresh);
                 chatMessages.AddRange(fresh.OrderBy(entry => entry.Id));
                 RenderChatMessages();
                 MarkChatSeen();

@@ -143,10 +143,11 @@ public partial class MainWindow
                 var files = await client.ReadFilesAsync(configuration.LibraryUrl, configuration.VotesUrl);
                 if (version != nativeVersion) return;
                 cachedCatalog = list; cachedFiles = files;
-                StartUnreadPolling();
                 try { SaveCatalogCache(); } catch { }
                 UpdateAccountControls(true); initialSync = false;
                 StartPresence();
+                // Also only now: the first check needs workspaceAuthenticated.
+                StartUnreadPolling();
                 ConfirmFirstAccess();
                 // Only after UpdateAccountControls: the update check needs workspaceAuthenticated, which is set there.
                 // Called earlier, the first sync of every session skipped the check.
