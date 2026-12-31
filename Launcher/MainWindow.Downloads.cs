@@ -10,6 +10,9 @@ using Microsoft.Win32;
 
 namespace DHN.Launcher;
 
+// Microsoft wants a new sign-in. Plain UnauthorizedAccessExceptions also come from write-protected folders on this PC.
+internal sealed class SessionExpiredException(string message) : UnauthorizedAccessException(message);
+
 public partial class MainWindow
 {
     private string DownloadStatePath => Path.Combine(settingsDirectory, "downloads.json");
@@ -173,15 +176,22 @@ public partial class MainWindow
                 // the HTTP client never writes them to disk or forwards them to other hosts.
                 var cookies = await Browser.CoreWebView2.CookieManager.GetCookiesAsync(endpoint.AbsoluteUri);
                 string cookieHeader = string.Join("; ", cookies.Select(cookie => cookie.Name + "=" + cookie.Value));
-                if (cookieHeader.Length == 0) throw new UnauthorizedAccessException(L.T("Microsoft-Anmeldung fehlt. Bitte beim Workspace anmelden.", "Microsoft sign-in missing. Please sign in to the workspace."));
+                if (cookieHeader.Length == 0) throw new SessionExpiredException(L.T("Microsoft-Anmeldung fehlt. Bitte beim Workspace anmelden.", "Microsoft sign-in missing. Please sign in to the workspace."));
                 var resume = SharePointClient.DownloadUrl(configuration.VotesUrl, package.File);
-                var progress = new Progress<long>(received => { entry.Update(received, "Lädt …"); UpdateDownloadBar(); });
-                for (int attempt = 0; ; attempt++)
+                var progress = new Progress<long>(received => { if (entry.State != "Lädt …") return; entry.Update(received, "Lädt …"); UpdateDownloadBar(); });
+                // Gives up after three attempts in a row without new data, not after three interruptions of a long download.
+                long PartialSize() => File.Exists(entry.PartialPath) ? new FileInfo(entry.PartialPath).Length : 0;
+                int failures = 0; long best = PartialSize();
+                while (true)
                 {
                     // The transfer loop runs on the thread pool; progress is marshalled back to the window by Progress<T>.
                     try { await Task.Run(() => DownloadFileAsync(endpoint, resume, cookieHeader, entry, progress, cancellation.Token)); break; }
-                    catch (Exception ex) when (attempt < 2 && !cancellation.IsCancellationRequested && ex is IOException or HttpRequestException or OperationCanceledException)
-                    { Status.Text = L.T("Verbindung unterbrochen. Der Download wird automatisch fortgesetzt …", "Connection lost. The download resumes automatically …"); await Task.Delay(TimeSpan.FromSeconds(2 * (attempt + 1)), cancellation.Token); }
+                    catch (Exception ex) when (!cancellation.IsCancellationRequested && ex is IOException or HttpRequestException or OperationCanceledException)
+                    {
+                        if (PartialSize() is var size && size > best) { best = size; failures = 0; }
+                        if (++failures > 2) throw;
+                        Status.Text = L.T("Verbindung unterbrochen. Der Download wird automatisch fortgesetzt …", "Connection lost. The download resumes automatically …"); await Task.Delay(TimeSpan.FromSeconds(2 * failures), cancellation.Token);
+                    }
                 }
             }
             cancellation.Token.ThrowIfCancellationRequested();
@@ -206,6 +216,7 @@ public partial class MainWindow
                 // Only one archive is extracted at a time; further finished downloads wait their turn.
                 if (!extractionGate.Wait(0)) { entry.SetState("Wartet auf Entpacken …"); await extractionGate.WaitAsync(cancellation.Token); }
                 installingPackage = extracting = true;
+                cancellation.Token.ThrowIfCancellationRequested();
                 entry.SetState("Entpacke …");
                 if (package.Mode == "patch") await InstallPatchAsync(entry);
                 else
@@ -225,7 +236,7 @@ public partial class MainWindow
             else { entry.SetState("Abgeschlossen"); Status.Text = L.T("Download abgeschlossen.", "Download finished."); }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { if (entry.State != "Abgebrochen") entry.SetState("Pausiert"); }
-        catch (Exception ex) { entry.SetState("Unterbrochen"); if (ex is UnauthorizedAccessException) ShowLoginGate(); Status.Text = ex.Message; }
+        catch (Exception ex) { entry.SetState("Unterbrochen"); if (ex is SessionExpiredException) ShowLoginGate(); Status.Text = ex.Message; }
         finally
         {
             entry.Cancellation = null; entry.SetState(entry.State); if (extracting) { installingPackage = false; extractionGate.Release(); } UpdateDownloadBar();
@@ -259,7 +270,7 @@ public partial class MainWindow
         }
         using var response = partial ?? await OpenDownloadResponseAsync(http, endpoint, cookieHeader, entry.ETag, offset, timeout.Token);
         if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden || (int)response.StatusCode is >= 300 and < 400)
-            throw new UnauthorizedAccessException(L.T("Microsoft-Sitzung abgelaufen oder Download nicht freigegeben. Melde dich erneut an und setze den Download fort.", "Microsoft session expired or download not allowed. Sign in again and resume the download."));
+            throw new SessionExpiredException(L.T("Microsoft-Sitzung abgelaufen oder Download nicht freigegeben. Melde dich erneut an und setze den Download fort.", "Microsoft session expired or download not allowed. Sign in again and resume the download."));
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentType?.MediaType == "text/html") throw new IOException(L.T("Microsoft hat eine Anmeldeseite statt der Datei geliefert.", "Microsoft returned a sign-in page instead of the file."));
         if (response.StatusCode == HttpStatusCode.PartialContent)
@@ -318,7 +329,7 @@ public partial class MainWindow
             // Only Microsoft's same-tenant or download CDN destinations; authentication cookies stay on the original origin.
             if (!TrustedNavigation.TryHttps(next.AbsoluteUri, out var secure) ||
                 !(secure.IdnHost.Equals(endpoint.IdnHost, StringComparison.OrdinalIgnoreCase) || secure.IdnHost.EndsWith(".sharepointonline.com", StringComparison.OrdinalIgnoreCase) || secure.IdnHost.EndsWith(".1drv.com", StringComparison.OrdinalIgnoreCase)))
-                throw new UnauthorizedAccessException(L.T("Microsoft verlangt eine neue Anmeldung für den Download.", "Microsoft wants a new sign-in for the download."));
+                throw new SessionExpiredException(L.T("Microsoft verlangt eine neue Anmeldung für den Download.", "Microsoft wants a new sign-in for the download."));
             current = secure;
         }
         throw new IOException(L.T("Microsoft hat den Download nicht eindeutig bestätigt.", "Microsoft did not clearly confirm the download."));

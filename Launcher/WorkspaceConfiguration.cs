@@ -134,6 +134,11 @@ internal sealed class TrustedNavigation
         host.Equals("lists.microsoft.com", StringComparison.OrdinalIgnoreCase) ||
         host.Equals("1drv.ms", StringComparison.OrdinalIgnoreCase);
 
+    // Pages where the person has to do something for the sign-in. Everything else stays hidden behind the launcher.
+    public static bool IsSignInPage(string value) => TryHttps(value, out var uri) &&
+        (IsDomain(uri.IdnHost, "microsoftonline.com") ||
+         uri.IdnHost.ToLowerInvariant() is "login.live.com" or "account.live.com" or "account.microsoft.com" or "login.microsoft.com" or "login.windows.net");
+
     public bool AllowsNavigation(string value)
     {
         if (value is "about:blank" or "about:srcdoc") return true;

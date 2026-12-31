@@ -86,7 +86,7 @@ public partial class AdminWindow : Window
             if (!trusted.AllowsNavigation(args.Uri)) { args.Cancel = true; return; }
             if (!connecting) return;
             loginNavigationId = args.NavigationId;
-            bool auth = TrustedNavigation.TryHttps(args.Uri, out var url) && (url.IdnHost.EndsWith(".microsoftonline.com", StringComparison.OrdinalIgnoreCase) || url.IdnHost == "login.live.com");
+            bool auth = TrustedNavigation.IsSignInPage(args.Uri);
             AuthPanel.Visibility = Browser.Visibility = auth ? Visibility.Visible : Visibility.Collapsed;
             ContentPanel.Visibility = auth ? Visibility.Collapsed : Visibility.Visible;
         };

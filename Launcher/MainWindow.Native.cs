@@ -170,7 +170,7 @@ public partial class MainWindow
             }
             else if (page == "crew")
             {
-                await LoadCrewAsync(client);
+                await LoadCrewAsync(client, version);
                 if (version != nativeVersion) return;
             }
             else if (page == "chat")
@@ -178,7 +178,8 @@ public partial class MainWindow
                 adminIdentityTask ??= ReadAdminAsync(client);
                 await adminIdentityTask;
                 if (version != nativeVersion) return;
-                await LoadChatAsync(client);
+                await LoadChatAsync(client, version);
+                if (version != nativeVersion) return;
             }
             else
             {
@@ -316,7 +317,8 @@ public partial class MainWindow
             var left = new StackPanel { Orientation = Orientation.Horizontal }; DockPanel.SetDock(left, Dock.Left);
             bool updated = installed != null && installed.Version == version && installed.Checksum.Equals(checksum, StringComparison.OrdinalIgnoreCase);
             var readySetup = downloads.FirstOrDefault(entry => entry.Package.Id == id && entry.Package.Checksum == checksum && entry.State == "Setup bereit" && File.Exists(entry.FilePath));
-            var running = downloads.FirstOrDefault(entry => entry.Package.Id == id && !entry.IsComplete && entry.State != "Abgebrochen" && (entry.Package.Mode != "patch" || IsNextPatch(entry.Package)));
+            var running = downloads.FirstOrDefault(entry => entry.Package.Id == id && !entry.IsComplete && entry.State != "Abgebrochen" &&
+                (entry.Package.Mode == "patch" ? IsNextPatch(entry.Package) : entry.IsActive || (!updated && entry.Package.Checksum.Equals(checksum, StringComparison.OrdinalIgnoreCase))));
             var missingPatches = installed == null || installed.Checksum.Equals(checksum, StringComparison.OrdinalIgnoreCase) ? GamePatch.Missing(patches, installed?.Patches) : patches;
             long patchSize = missingPatches.Sum(patch => cachedFiles.FirstOrDefault(file => file.Name == patch.FileName)?.Length ?? 0);
             var gamePackage = package == null ? null : new GamePackage(id, item.Title, version, checksum, startExe, mode, package);

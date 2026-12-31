@@ -137,17 +137,19 @@ public partial class MainWindow
 
     private static string FirstName(string name) => name.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? name;
 
-    private async Task LoadChatAsync(SharePointClient client)
+    private async Task LoadChatAsync(SharePointClient client, int version)
     {
         IReadOnlyList<CommunityEntry> entries;
         await LoadCrewNamesAsync(client);
         try { entries = await client.ReadEntriesAsync(CommunityUrl(CommunityKind.Chat), CommunityKind.Chat, 150); }
         catch (SharePointRequestException ex) when (ex.StatusCode is 400 or 404)
         {
+            if (version != nativeVersion) return;
             NativeContent.Children.Clear();
             AddCard(L.T("Chat noch nicht eingerichtet", "Chat not set up yet"), L.T("Der Admin richtet ihn einmalig im Admin-Bereich unter Spielvorschläge → Zugriff synchronisieren ein.", "The admin sets it up once under Admin → Game suggestions → Sync access."));
             return;
         }
+        if (version != nativeVersion) return;
         chatMessages.Clear();
         chatMessages.AddRange(entries.OrderBy(entry => entry.Id));
         ShowChat();
