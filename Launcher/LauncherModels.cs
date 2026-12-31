@@ -20,7 +20,9 @@ internal sealed class DownloadEntry : INotifyPropertyChanged
         Package = record.Package; FilePath = record.FilePath; InstallRoot = record.InstallRoot; ETag = record.ETag;
         state = record.State is "Abgeschlossen" or "Installiert" or "Setup bereit" or "Abgebrochen" ? record.State : "Pausiert";
         received = File.Exists(FilePath) ? new FileInfo(FilePath).Length : File.Exists(PartialPath) ? new FileInfo(PartialPath).Length : 0;
-        if (IsComplete && !File.Exists(FilePath)) state = "Pausiert";
+        // An installed game does not need its package any more, so deleting the ZIP must not offer the download again.
+        if (state == "Installiert") received = Package.File.Length;
+        else if (IsComplete && !File.Exists(FilePath)) state = "Pausiert";
     }
     public string Name => Package.Title;
     public double Progress => Package.File.Length > 0 ? Compat.Clamp(100d * received / Package.File.Length, 0, 100) : 0;

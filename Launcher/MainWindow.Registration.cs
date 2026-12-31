@@ -83,8 +83,8 @@ public partial class MainWindow
     private void ShowPendingRegistrationNotice()
     {
         if (ReadPendingRegistration() is not { } pending) { LoginNotice.Visibility = Visibility.Collapsed; return; }
-        ShowLoginNotice(L.T($"Deine Anfrage vom {pending.SentUtc.ToLocalTime():dd.MM. HH:mm} ist angekommen.\n\nNächster Schritt: Sobald der Admin dich freigibt, kommt eine Einladungsmail von Microsoft an {pending.Email}. Nimm sie an und melde dich danach hier mit genau dieser Adresse an.",
-            $"Your request from {pending.SentUtc.ToLocalTime():dd.MM. HH:mm} has arrived.\n\nNext step: once the admin approves you, Microsoft sends an invitation email to {pending.Email}. Accept it, then sign in here with exactly that address."), false);
+        ShowLoginNotice(L.T($"Deine Anfrage vom {pending.SentUtc.ToLocalTime():dd.MM. HH:mm} ist angekommen.\n\nNächster Schritt: Sobald der Admin dich freigibt, kommt eine Einladungsmail von Microsoft an {pending.Email}. Nimm sie an. Dabei öffnet sich im Browser eine OneDrive-Seite, die du schließen kannst. Melde dich danach hier in DHN Loadout mit genau dieser Adresse an.",
+            $"Your request from {pending.SentUtc.ToLocalTime():dd.MM. HH:mm} has arrived.\n\nNext step: once the admin approves you, Microsoft sends an invitation email to {pending.Email}. Accept it. A OneDrive page opens in your browser; you can close it. Then sign in here in DHN Loadout with exactly that address."), false);
     }
 
     // First successful sign-in after a request: confirm once that access is now active.
@@ -144,7 +144,9 @@ public partial class MainWindow
             var loaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             core.NavigationCompleted += (_, args) => loaded.TrySetResult(args.IsSuccess && Allowed(core.Source));
             core.Navigate(target.AbsoluteUri);
-            if (!await loaded.Task.WaitAsync(TimeSpan.FromSeconds(30))) throw new IOException(L.T("Der OneDrive-Dateieingang konnte nicht geöffnet werden.", "The OneDrive file request page could not be opened."));
+            bool opened;
+            try { opened = await loaded.Task.WaitAsync(TimeSpan.FromSeconds(30)); } catch (TimeoutException) { opened = false; }
+            if (!opened) throw new IOException(L.T("Der OneDrive-Dateieingang konnte nicht geöffnet werden.", "The OneDrive file request page could not be opened."));
             string[] nameParts = request.Name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             string firstName = nameParts[0];
             string lastName = nameParts.Length > 1 ? string.Join(" ", nameParts.Skip(1)) : firstName;

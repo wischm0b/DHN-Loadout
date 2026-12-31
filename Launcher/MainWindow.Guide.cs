@@ -29,7 +29,7 @@ public partial class MainWindow
         var steps = new[]
         {
             (L.T("Zugang anfragen", "Request access"), L.T("Auf „Zugang anfragen“ klicken und Name, E-Mail und den Einladungscode eintragen.", "Click “Request access” and enter your name, email and the invite code.")),
-            (L.T("Einladung annehmen", "Accept the invitation"), L.T("Microsoft schickt dir eine Einladung an diese E-Mail-Adresse. Einmal annehmen.", "Microsoft sends an invitation to that email address. Accept it once.")),
+            (L.T("Einladung annehmen", "Accept the invitation"), L.T("Microsoft schickt dir eine Einladung an diese E-Mail-Adresse. Einmal annehmen. Die OneDrive-Seite, die sich dabei im Browser öffnet, kannst du schließen; weiter geht es hier in DHN Loadout.", "Microsoft sends an invitation to that email address. Accept it once. You can close the OneDrive page that opens in your browser and continue here in DHN Loadout.")),
             (L.T("Anmelden", "Sign in"), L.T("Mit „Mit Microsoft anmelden“ einloggen, mit derselben E-Mail-Adresse.", "Use “Sign in with Microsoft” with the same email address.")),
             (L.T("Spiele installieren", "Install games"), L.T("Beim ersten Installieren wählst du deinen Spieleordner. Downloads werden geprüft und automatisch entpackt.", "On your first install you pick a games folder. Downloads are verified and unpacked automatically.")),
             (L.T("Mitmachen", "Join in"), L.T("Unter „Als nächstes“ abstimmen, Spiele vorschlagen, kommentieren und im Chat schreiben.", "Vote under “Up next”, suggest games, comment and chat."))

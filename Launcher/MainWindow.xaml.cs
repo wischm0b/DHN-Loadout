@@ -41,6 +41,7 @@ public partial class MainWindow : Window
         InstalledList.ItemsSource = installedGames;
         Loaded += Window_Loaded;
         Closing += Window_Closing;
+        RememberPlacement();
     }
 
     private async void Window_Loaded(object sender, RoutedEventArgs e)
@@ -257,8 +258,8 @@ public partial class MainWindow : Window
             if (!System.Text.RegularExpressions.Regex.IsMatch(text, @"AADSTS(50020|90072|50034|500200)")) return;
             ShowLoginGate();
             Browser.CoreWebView2.Navigate("about:blank");
-            ShowLoginNotice(L.T("Dein Microsoft-Konto hat noch keinen Zugang zu DHN.\n\n• Noch nicht angefragt? Klick unten auf „Zugang anfragen“.\n• Schon angefragt? Dann kommt eine Einladungsmail von Microsoft. Nimm sie an und melde dich erst danach hier an. Achte darauf, dasselbe Konto zu verwenden.",
-                "Your Microsoft account does not have access to DHN yet.\n\n• Not requested yet? Click “Request access” below.\n• Already requested? Microsoft sends you an invitation email. Accept it, then sign in here, using the same account."), true);
+            ShowLoginNotice(L.T("Dein Microsoft-Konto hat noch keinen Zugang zu DHN.\n\n• Noch nicht angefragt? Klick unten auf „Zugang anfragen“.\n• Schon angefragt? Dann kommt eine Einladungsmail von Microsoft. Nimm sie an; die OneDrive-Seite, die sich dabei im Browser öffnet, kannst du schließen. Melde dich erst danach hier an und verwende dasselbe Konto.",
+                "Your Microsoft account does not have access to DHN yet.\n\n• Not requested yet? Click “Request access” below.\n• Already requested? Microsoft sends you an invitation email. Accept it; you can close the OneDrive page that opens in your browser. Then sign in here with the same account."), true);
             Status.Text = L.T("Dieses Microsoft-Konto ist noch nicht freigegeben.", "This Microsoft account has not been approved yet.");
         }
         catch { }
@@ -302,10 +303,7 @@ public partial class MainWindow : Window
             }
             if (pendingNativeResource == null) return;
             nativeNavigationId = args.NavigationId;
-            bool login = TrustedNavigation.TryHttps(args.Uri, out var uri) &&
-                (uri.IdnHost.EndsWith(".microsoftonline.com", StringComparison.OrdinalIgnoreCase) ||
-                 uri.IdnHost.Equals("login.live.com", StringComparison.OrdinalIgnoreCase) ||
-                 uri.IdnHost.Equals("login.microsoft.com", StringComparison.OrdinalIgnoreCase));
+            bool login = TrustedNavigation.IsSignInPage(args.Uri);
             if (login && initialSync)
             {
                 args.Cancel = true;
@@ -412,7 +410,8 @@ public partial class MainWindow : Window
     private DownloadEntry? SelectedDownload => DownloadsGrid.SelectedItem as DownloadEntry;
     private void PauseDownload_Click(object sender, RoutedEventArgs e)
     {
-        if (SelectedDownload is { IsActive: true } item && !installingPackage) item.Cancellation?.Cancel();
+        if (SelectedDownload is { State: "Entpacke …" }) Status.Text = L.T("Das Spiel wird gerade entpackt. Das lässt sich nicht unterbrechen.", "The game is being unpacked. This cannot be interrupted.");
+        else if (SelectedDownload is { IsActive: true } item) item.Cancellation?.Cancel();
         else Status.Text = L.T("Wähle einen laufenden Download.", "Select a running download.");
     }
     private async void ResumeDownload_Click(object sender, RoutedEventArgs e)
@@ -422,7 +421,8 @@ public partial class MainWindow : Window
     }
     private void CancelDownload_Click(object sender, RoutedEventArgs e)
     {
-        if (SelectedDownload is { IsComplete: false } item && !installingPackage) { item.SetState("Abgebrochen"); item.Cancellation?.Cancel(); try { SaveDownloads(); } catch (Exception ex) { Status.Text = ex.Message; } }
+        if (SelectedDownload is { State: "Entpacke …" }) Status.Text = L.T("Das Spiel wird gerade entpackt. Das lässt sich nicht unterbrechen.", "The game is being unpacked. This cannot be interrupted.");
+        else if (SelectedDownload is { IsComplete: false } item) { item.SetState("Abgebrochen"); item.Cancellation?.Cancel(); try { SaveDownloads(); } catch (Exception ex) { Status.Text = ex.Message; } }
         else Status.Text = L.T("Wähle einen unvollständigen Download.", "Select an unfinished download.");
     }
     private void OpenDownloads_Click(object sender, RoutedEventArgs e)

@@ -110,10 +110,10 @@ public partial class AdminWindow
                 string link = SharePointClient.DownloadLink(item, list); var patches = Current(item);
                 var package = allFiles.FirstOrDefault(file => FileLinkOf(file) == link) ?? throw new InvalidDataException(L.T("Das Spielpaket fehlt im Spieleordner.", "The game package is missing in the games folder."));
                 Status.Text = L.T("Vergleiche mit dem verteilten Paket …", "Comparing with the published package …");
-                var contents = await ReadRemoteContentsAsync(package);
+                var contents = await ReadPublishedContentsAsync(package, Checksum(item));
                 var published = new List<(GamePatch, PackageFile[])>();
                 foreach (var patch in patches)
-                    published.Add((patch, await ReadRemoteContentsAsync(allFiles.FirstOrDefault(file => file.Name == patch.FileName) ?? throw new InvalidDataException(L.T($"Die Datei zu Patch {patch.Version} fehlt im Spieleordner.", $"The file for patch {patch.Version} is missing in the games folder.")))));
+                    published.Add((patch, await ReadPublishedContentsAsync(allFiles.FirstOrDefault(file => file.Name == patch.FileName) ?? throw new InvalidDataException(L.T($"Die Datei zu Patch {patch.Version} fehlt im Spieleordner.", $"The file for patch {patch.Version} is missing in the games folder.")), patch.Checksum)));
                 IProgress<string> progress = new Progress<string>(path => Status.Text = L.T("Prüfe ", "Checking ") + path);
                 string start = StartExe(item);
                 var result = await Task.Run(() => GamePatchDiff.Compare(installed.Executable, start, contents, published, progress.Report));
@@ -224,29 +224,81 @@ public partial class AdminWindow
 
     private string FileLinkOf(SharePointFile file) => SharePointClient.FileLink(config.LibraryUrl, file);
 
-    // Reads only the table of contents at the end of a ZIP on OneDrive.
-    private async Task<PackageFile[]> ReadRemoteContentsAsync(SharePointFile file)
+    // The table of contents of a published ZIP. Uses the copy the launcher downloaded on this PC if it is still there,
+    // otherwise reads just the end of the file on OneDrive. If OneDrive only sends whole files, small ZIPs are loaded
+    // completely and for large packages the admin picks the local copy.
+    private async Task<PackageFile[]> ReadPublishedContentsAsync(SharePointFile file, string checksum)
     {
         if (!file.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException(L.T("Der Vergleich geht nur mit ZIP-Paketen.", "The comparison only works with ZIP packages."));
-        var endpoint = SharePointClient.DownloadContentUrl(config.VotesUrl, file);
-        if (!trusted.AllowsDownload(endpoint.AbsoluteUri) || endpoint.IdnHost != new Uri(config.LibraryUrl).IdnHost) throw new InvalidDataException(L.T("Die Datei liegt außerhalb des DHN-Workspaces.", "The file is outside the DHN workspace."));
-        var cookies = await Browser.CoreWebView2.CookieManager.GetCookiesAsync(endpoint.AbsoluteUri);
-        string header = string.Join("; ", cookies.Select(cookie => cookie.Name + "=" + cookie.Value));
-        return await Task.Run(() =>
+        static PackageFile[] ReadLocal(string path) { using var stream = File.OpenRead(path); return GamePatchDiff.ReadContents(stream); }
+        if (FindDownloadedPackage(checksum, file.Length) is { } downloaded) return await Task.Run(() => ReadLocal(downloaded));
+
+        // The REST address (.../$value) ignores byte ranges and always sends the whole file; download.aspx supports them.
+        var ranged = new[] { SharePointClient.DownloadUrl(config.VotesUrl, file), new Uri(FileLinkOf(file)) };
+        var complete = SharePointClient.DownloadContentUrl(config.VotesUrl, file);
+        if (ranged.Append(complete).Any(address => !trusted.AllowsDownload(address.AbsoluteUri) || address.IdnHost != new Uri(config.LibraryUrl).IdnHost))
+            throw new InvalidDataException(L.T("Die Datei liegt außerhalb des DHN-Workspaces.", "The file is outside the DHN workspace."));
+        var headers = new Dictionary<Uri, string>();
+        foreach (var address in ranged.Append(complete))
+            headers[address] = string.Join("; ", (await Browser.CoreWebView2.CookieManager.GetCookiesAsync(address.AbsoluteUri)).Select(cookie => cookie.Name + "=" + cookie.Value));
+        var contents = await Task.Run(() =>
         {
             using var handler = new System.Net.Http.HttpClientHandler { AllowAutoRedirect = false, UseCookies = false };
             using var http = new System.Net.Http.HttpClient(handler) { Timeout = TimeSpan.FromSeconds(60) };
-            byte[] Fetch(long offset, int count)
+            foreach (var address in ranged)
             {
-                using var response = MainWindow.OpenDownloadResponseAsync(http, endpoint, header, null, offset, CancellationToken.None, offset + count - 1).GetAwaiter().GetResult();
-                bool whole = response.StatusCode == System.Net.HttpStatusCode.OK && offset == 0 && count == file.Length && response.Content.Headers.ContentLength == file.Length;
-                if ((response.StatusCode != System.Net.HttpStatusCode.PartialContent || response.Content.Headers.ContentRange?.From != offset) && !whole)
-                    throw new IOException(L.T($"Das Paket auf OneDrive konnte nicht gelesen werden (HTTP {(int)response.StatusCode}). Nimm stattdessen ein fertiges Patch-ZIP.", $"The package on OneDrive could not be read (HTTP {(int)response.StatusCode}). Use a finished patch ZIP instead."));
-                return response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+                try
+                {
+                    using var stream = new BlockStream(file.Length, (offset, count) =>
+                    {
+                        using var response = MainWindow.OpenDownloadResponseAsync(http, address, headers[address], null, offset, CancellationToken.None, offset + count - 1).GetAwaiter().GetResult();
+                        var range = response.Content.Headers.ContentRange;
+                        if (response.StatusCode != System.Net.HttpStatusCode.PartialContent || range?.From != offset || range?.Length != file.Length)
+                            throw new IOException("HTTP " + (int)response.StatusCode);
+                        return response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+                    });
+                    return GamePatchDiff.ReadContents(stream);
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or System.Net.Http.HttpRequestException or OperationCanceledException) { /* Try the next way. */ }
             }
-            using var stream = new BlockStream(file.Length, Fetch);
-            return GamePatchDiff.ReadContents(stream);
+            if (file.Length > 500_000_000) return null;
+            string copy = Path.Combine(Path.GetTempPath(), "dhn-compare-" + Guid.NewGuid().ToString("N") + ".zip");
+            try
+            {
+                using (var response = MainWindow.OpenDownloadResponseAsync(http, complete, headers[complete], null, 0, CancellationToken.None).GetAwaiter().GetResult())
+                {
+                    if (response.StatusCode != System.Net.HttpStatusCode.OK || response.Content.Headers.ContentType?.MediaType == "text/html")
+                        throw new IOException(L.T($"'{file.Name}' konnte nicht von OneDrive geladen werden (HTTP {(int)response.StatusCode}).", $"'{file.Name}' could not be loaded from OneDrive (HTTP {(int)response.StatusCode})."));
+                    using var input = response.Content.ReadAsStreamAsync().GetAwaiter().GetResult();
+                    using var output = File.Create(copy);
+                    input.CopyTo(output);
+                }
+                return ReadLocal(copy);
+            }
+            finally { try { File.Delete(copy); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
         });
+        if (contents != null) return contents;
+
+        if (!Confirm(L.T($"OneDrive liefert '{file.Name}' nur am Stück ({MainWindow.FormatSize(file.Length)}). Hast du dieses ZIP noch auf dem PC? Dann wähle es jetzt aus, es wird nur zum Vergleichen gelesen.", $"OneDrive only delivers '{file.Name}' as a whole ({MainWindow.FormatSize(file.Length)}). Do you still have this ZIP on your PC? Then choose it now; it is only read for the comparison.")))
+            throw new OperationCanceledException(L.T("Vergleich abgebrochen.", "Comparison cancelled."));
+        var dialog = new OpenFileDialog { Filter = L.T("Spielpaket (*.zip)|*.zip", "Game package (*.zip)|*.zip"), FileName = file.Name, CheckFileExists = true };
+        if (dialog.ShowDialog(this) != true) throw new OperationCanceledException(L.T("Vergleich abgebrochen.", "Comparison cancelled."));
+        if (new FileInfo(dialog.FileName).Length != file.Length) throw new InvalidDataException(L.T("Dieses ZIP ist nicht das verteilte Paket: Die Größe stimmt nicht überein.", "This ZIP is not the published package: the size does not match."));
+        return await Task.Run(() => ReadLocal(dialog.FileName));
+    }
+
+    // Finished launcher downloads were checked against this SHA-256 before they were installed.
+    private string? FindDownloadedPackage(string checksum, long length)
+    {
+        try
+        {
+            string path = Path.Combine(root, "downloads.json");
+            if (!File.Exists(path)) return null;
+            return JsonSerializer.Deserialize<List<DownloadRecord>>(File.ReadAllText(path), WorkspaceConfiguration.Json)?
+                .Where(record => record.State == "Installiert" && record.Package.Checksum.Equals(checksum, StringComparison.OrdinalIgnoreCase))
+                .Select(record => record.FilePath).FirstOrDefault(file => File.Exists(file) && new FileInfo(file).Length == length);
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { return null; }
     }
 
     private InstalledGame? FindLocalInstallation(string gameId, string checksum)

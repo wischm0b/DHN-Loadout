@@ -10,7 +10,7 @@
     <PlatformTarget>x64</PlatformTarget>
     <ApplicationIcon>DHN-C-Transparent.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>0.21.0</Version>
+    <Version>0.24.0</Version>
     <!-- Shown by Windows as the sender of notifications. -->
     <AssemblyTitle>DHN Loadout</AssemblyTitle>
     <SatelliteResourceLanguages>de</SatelliteResourceLanguages>

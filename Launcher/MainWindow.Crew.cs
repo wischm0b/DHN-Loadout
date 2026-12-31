@@ -64,8 +64,8 @@ public partial class MainWindow
             }
             presence = all; presenceAvailable = true;
         }
-        catch (SharePointRequestException) { presence = Array.Empty<CommunityEntry>(); presenceAvailable = false; }
-        catch { }
+        catch (SharePointRequestException ex) when (ex.StatusCode is 400 or 404) { presence = Array.Empty<CommunityEntry>(); presenceAvailable = false; }
+        catch { /* A short connection problem keeps the last known state. */ }
         RememberLastSeen();
         UpdateCrewBadge();
         if (activePage == "crew") ShowCrew();
@@ -122,12 +122,12 @@ public partial class MainWindow
         CrewBadge.Visibility = online > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private async Task LoadCrewAsync(SharePointClient client)
+    private async Task LoadCrewAsync(SharePointClient client, int version)
     {
         await LoadCrewNamesAsync(client);
         myAccountId ??= await client.ReadCurrentUserIdAsync(configuration.VotesUrl);
         await LoadPresenceAsync(client);
-        ShowCrew();
+        if (version == nativeVersion) ShowCrew();
     }
 
     private void ShowCrew()
